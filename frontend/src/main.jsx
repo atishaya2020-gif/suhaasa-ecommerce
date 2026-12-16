@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import './styles.css';
+const AdminApp = React.lazy(() => import('./admin/AdminApp.jsx'));
 
 const REAL_IMAGES = {
   // Distinct editorial / product photography. Sources are Unsplash images marked free to use under the Unsplash License.
@@ -69,9 +70,72 @@ const fallbackProducts = [
 const ease = [0.22, 1, 0.36, 1];
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
+const DEMO_MODE = import.meta.env.VITE_SVAASA_DEMO_MODE === 'true';
+
+function moneyToPaise(value) {
+  const normalized = String(value ?? 0)
+    .replace(/[₹,\s]/g, '')
+    .trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return 0;
+  const [rupees, paise = ''] = normalized.split('.');
+  return Number(rupees) * 100 + Number(paise.padEnd(2, '0'));
+}
+
+function formatPaise(paise) {
+  return (Number(paise || 0) / 100).toLocaleString('en-IN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
 
 function formatPrice(value) {
-  return `₹${Number(value || 0).toLocaleString('en-IN')}`;
+  return `₹${formatPaise(moneyToPaise(value))}`;
+}
+
+function itemPricePaise(item) {
+  return Number.isInteger(item.pricePaise) ? item.pricePaise : moneyToPaise(item.price);
+}
+
+function getCheckoutAttempts() {
+  try {
+    const parsed = JSON.parse(window.sessionStorage.getItem(CHECKOUT_ATTEMPT_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function checkoutAttemptId(userId, cartFingerprint) {
+  return `${userId}:${cartFingerprint}`;
+}
+
+function getStoredCheckoutAttempt(userId, cartFingerprint) {
+  const attempts = getCheckoutAttempts();
+  return attempts[checkoutAttemptId(userId, cartFingerprint)] || null;
+}
+
+function storeCheckoutAttempt(attempt) {
+  const attempts = getCheckoutAttempts();
+  attempts[checkoutAttemptId(attempt.userId, attempt.cartFingerprint)] = attempt;
+  window.sessionStorage.setItem(CHECKOUT_ATTEMPT_KEY, JSON.stringify(attempts));
+}
+
+function clearCheckoutAttempt(attempt) {
+  const attempts = getCheckoutAttempts();
+  delete attempts[checkoutAttemptId(attempt.userId, attempt.cartFingerprint)];
+  window.sessionStorage.setItem(CHECKOUT_ATTEMPT_KEY, JSON.stringify(attempts));
+}
+
+function checkoutCartFingerprint(items) {
+  return items
+    .map(item => `${item.variantId || item.cartItemId}:${item.quantity}`)
+    .sort()
+    .join('|');
+}
+
+function checkoutDetailsFingerprint(form, shipping) {
+  const fields = [form.name, form.email, form.phone, form.address, form.address_line2, form.city, form.state, form.pincode, shipping];
+  return fields.map(value => String(value || '').trim()).join('|');
 }
 
 function normalizeProduct(product) {
@@ -116,11 +180,36 @@ function normalizeProduct(product) {
 }
 
 const GUEST_TOKEN_KEY = 'suhaasa_guest_token';
-const ACCESS_TOKEN_KEY = 'suhaasa_access_token';
-const REFRESH_TOKEN_KEY = 'suhaasa_refresh_token';
+let accessTokenMemory = '';
+let refreshPromise = null;
+const CHECKOUT_ATTEMPT_KEY = 'suhaasa_checkout_attempt';
 
 const ANALYTICS_VISITOR_KEY = 'suhaasa_analytics_visitor';
 const ANALYTICS_SESSION_KEY = 'suhaasa_analytics_session';
+let analyticsCsrfPromise = null;
+
+function getCookie(name) {
+  return document.cookie.split('; ').find((cookie) => cookie.startsWith(`${name}=`))?.split('=').slice(1).join('=') || '';
+}
+
+function ensureAnalyticsCsrf() {
+  const existing = getCookie('csrftoken');
+  if (existing) return Promise.resolve(existing);
+  if (!analyticsCsrfPromise) {
+    analyticsCsrfPromise = fetch(`${API_BASE_URL}/analytics/csrf/`, { credentials: 'include' })
+      .then((response) => {
+        if (!response.ok) throw new Error(`CSRF bootstrap failed (${response.status})`);
+        return response.json();
+      })
+      .then(() => getCookie('csrftoken'))
+      .then((token) => {
+        if (!token) throw new Error('CSRF cookie was not set');
+        return token;
+      })
+      .finally(() => { analyticsCsrfPromise = null; });
+  }
+  return analyticsCsrfPromise;
+}
 
 function getAnalyticsId(key, storage) {
   let value = storage.getItem(key);
@@ -138,8 +227,9 @@ function getDeviceType() {
   return 'desktop';
 }
 
-function trackPageView(path) {
+async function trackPageView(path) {
   try {
+    const csrfToken = await ensureAnalyticsCsrf();
     const url = new URL(window.location.href);
     const payload = {
       visitor_id: getAnalyticsId(ANALYTICS_VISITOR_KEY, window.localStorage),
@@ -153,12 +243,13 @@ function trackPageView(path) {
     };
     fetch(`${API_BASE_URL}/analytics/track/`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRFToken': csrfToken },
+      credentials: 'include',
       body: JSON.stringify(payload),
       keepalive: true,
-    }).catch(() => {});
-  } catch (_) {
-    // Analytics must never interfere with the storefront.
+    });
+  } catch (error) {
+    console.warn('Analytics tracking unavailable:', error.message);
   }
 }
 
@@ -171,21 +262,44 @@ function getGuestToken() {
   return token;
 }
 
+async function refreshAccessToken() {
+  if (!refreshPromise) {
+    refreshPromise = ensureAnalyticsCsrf().then((csrfToken) => fetch(`${API_BASE_URL}/auth/refresh/`, {
+      method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRFToken': csrfToken },
+    })).then(async (response) => {
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.access) throw new Error(payload.detail || 'Session expired.');
+      accessTokenMemory = payload.access;
+      return accessTokenMemory;
+    }).finally(() => { refreshPromise = null; });
+  }
+  return refreshPromise;
+}
+
+function clearAuthState() { accessTokenMemory = ''; }
+
+async function requestWithAuth(path, options = {}) {
+  const { authenticated = true, ...requestOptions } = options;
+  const makeRequest = async () => {
+    const headers = new Headers(requestOptions.headers || {});
+    headers.set('Accept', 'application/json');
+    headers.set('Content-Type', 'application/json');
+    headers.set('X-SUHAASA-GUEST-TOKEN', getGuestToken());
+    if (authenticated && accessTokenMemory) headers.set('Authorization', `Bearer ${accessTokenMemory}`);
+    return fetch(`${API_BASE_URL}${path}`, { ...requestOptions, headers, credentials: 'include' });
+  };
+  let response = await makeRequest();
+  if (authenticated && response.status === 401 && accessTokenMemory) {
+    try { await refreshAccessToken(); response = await makeRequest(); } catch (error) { clearAuthState(); throw error; }
+  }
+  return response;
+}
+
 async function commerceRequest(path, options = {}) {
-  const headers = new Headers(options.headers || {});
-  headers.set('Accept', 'application/json');
-  headers.set('Content-Type', 'application/json');
-  headers.set('X-SUHAASA-GUEST-TOKEN', getGuestToken());
-  const accessToken = window.localStorage.getItem(ACCESS_TOKEN_KEY);
-  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
-  const response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
+  const response = await requestWithAuth(path, options);
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload.detail || `Commerce API returned ${response.status}`);
-  }
-  if (payload.token && payload.token !== getGuestToken()) {
-    window.localStorage.setItem(GUEST_TOKEN_KEY, payload.token);
-  }
+  if (!response.ok) throw new Error(payload.detail || `Commerce API returned ${response.status}`);
+  if (payload.token && payload.token !== getGuestToken()) window.localStorage.setItem(GUEST_TOKEN_KEY, payload.token);
   return payload;
 }
 
@@ -198,6 +312,7 @@ function normalizeCartItem(item) {
     size: item.variant_name || product.sizes?.[0] || 'Standard',
     quantity: Number(item.quantity || 1),
     price: formatPrice(item.unit_price),
+    pricePaise: moneyToPaise(item.unit_price),
   };
 }
 
@@ -209,43 +324,34 @@ function normalizeCommerceState(state) {
   };
 }
 
-async function fetchCommerceState() {
-  return normalizeCommerceState(await commerceRequest('/commerce/state/'));
+async function fetchCommerceState({ authenticated = false } = {}) {
+  return normalizeCommerceState(await commerceRequest('/commerce/state/', { authenticated }));
 }
 
 async function authRequest(path, body) {
-  const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json', 'X-SUHAASA-GUEST-TOKEN': getGuestToken() });
-  const response = await fetch(`${API_BASE_URL}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const csrfToken = await ensureAnalyticsCsrf();
+  const response = await requestWithAuth(path, { method: 'POST', authenticated: false, headers: { 'X-CSRFToken': csrfToken }, body: JSON.stringify(body) });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = payload.detail || Object.values(payload).flat?.().join?.(' ') || `Auth API returned ${response.status}`;
     throw new Error(message);
   }
-  if (payload.access) window.localStorage.setItem(ACCESS_TOKEN_KEY, payload.access);
-  if (payload.refresh) window.localStorage.setItem(REFRESH_TOKEN_KEY, payload.refresh);
+  if (payload.access) accessTokenMemory = payload.access;
   return payload;
 }
 
 async function fetchCurrentUser() {
-  const accessToken = window.localStorage.getItem(ACCESS_TOKEN_KEY);
-  if (!accessToken) return null;
-  const headers = new Headers({ Accept: 'application/json', Authorization: `Bearer ${accessToken}` });
-  const response = await fetch(`${API_BASE_URL}/auth/me/`, { headers });
-  if (response.status === 401) {
-    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
-    window.localStorage.removeItem(REFRESH_TOKEN_KEY);
-    return null;
+  if (!accessTokenMemory) {
+    try { await refreshAccessToken(); } catch (error) { return null; }
   }
-  if (!response.ok) throw new Error(`Account API returned ${response.status}`);
+  const response = await requestWithAuth('/auth/me/');
+  if (!response.ok) { clearAuthState(); return null; }
   return response.json();
 }
 
 async function fetchOrders() {
-  const accessToken = window.localStorage.getItem(ACCESS_TOKEN_KEY);
-  if (!accessToken) return [];
-  const response = await fetch(`${API_BASE_URL}/orders/`, {
-    headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
-  });
+  if (!accessTokenMemory) return [];
+  const response = await requestWithAuth('/orders/');
   const payload = await response.json().catch(() => []);
   if (!response.ok) throw new Error(payload.detail || `Orders API returned ${response.status}`);
   return Array.isArray(payload) ? payload : payload.results || [];
@@ -315,9 +421,11 @@ function App() {
   const [cartItems, setCartItems] = useState([]);
   const [products, setProducts] = useState(fallbackProducts);
   const [commerceReady, setCommerceReady] = useState(false);
+  const [apiUnavailable, setApiUnavailable] = useState(false);
   const [user, setUser] = useState(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [checkoutAfterAuth, setCheckoutAfterAuth] = useState(false);
+  const authGeneration = useRef(0);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dusk' : 'light';
@@ -333,8 +441,9 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const generationAtStart = authGeneration.current;
     Promise.all([fetchProducts(), fetchCommerceState(), fetchCurrentUser()]).then(([items, state, currentUser]) => {
-      if (cancelled) return;
+      if (cancelled || generationAtStart !== authGeneration.current) return;
       if (items.length) setProducts(items);
       setCartItems(state.cart || []);
       setLiked(state.wishlist_product_ids || []);
@@ -344,9 +453,13 @@ function App() {
         setLiked(currentUser.commerce.wishlist_product_ids || []);
       }
       setCommerceReady(true);
+      setApiUnavailable(false);
     }).catch((error) => {
-      console.warn('SUHAASA commerce API unavailable; keeping local UI state until the API is reachable.', error);
-      if (!cancelled) setCommerceReady(false);
+      console.warn('SUHAASA commerce API unavailable; showing browse-only fallback data.', error);
+      if (!cancelled && generationAtStart === authGeneration.current) {
+        setCommerceReady(false);
+        setApiUnavailable(true);
+      }
     });
     return () => { cancelled = true; };
   }, []);
@@ -356,17 +469,21 @@ function App() {
     return () => { document.body.style.overflow = ''; };
   }, [menuOpen, cartOpen, searchOpen, activeProduct]);
 
+  const cartTriggerRef = useRef(null);
+
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return;
+      const wasCartOpen = cartOpen;
       setMenuOpen(false);
       setCartOpen(false);
       setSearchOpen(false);
       setActiveProduct(null);
+      if (wasCartOpen) requestAnimationFrame(() => cartTriggerRef.current?.focus());
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [cartOpen]);
 
   const likedCount = liked.length;
   const openWishlist = () => {
@@ -395,8 +512,8 @@ function App() {
     if (!commerceReady) return;
     try {
       const state = isLiked
-        ? await commerceRequest(`/commerce/wishlist/items/${id}/`, { method: 'DELETE' })
-        : await commerceRequest('/commerce/wishlist/items/', { method: 'POST', body: JSON.stringify({ product_id: id }) });
+        ? await commerceRequest(`/commerce/wishlist/items/${id}/`, { method: 'DELETE', authenticated: Boolean(user) })
+        : await commerceRequest('/commerce/wishlist/items/', { method: 'POST', body: JSON.stringify({ product_id: id }), authenticated: Boolean(user) });
       setLiked(state.wishlist_product_ids || []);
     } catch (error) {
       setLiked((current) => isLiked ? [...current, id] : current.filter((x) => x !== id));
@@ -408,9 +525,21 @@ function App() {
 
   const addToCart = async (product, options = {}) => {
     const size = options.size || product.sizes?.[0] || 'Standard';
-    const variant = product.variants?.find((item) => item.name === size) || product.variants?.[0];
-    const quantity = Math.max(1, Number(options.quantity || 1));
-    if (!commerceReady || !variant) return;
+    const variant = product.variants?.find((item) => item.name === size);
+    const requestedQuantity = Number(options.quantity ?? 1);
+    const quantity = Number.isInteger(requestedQuantity) ? requestedQuantity : 0;
+    if (!commerceReady) {
+      window.alert('Your bag is still connecting. Please try again in a moment.');
+      return false;
+    }
+    if (!variant || !variant.inStock) {
+      window.alert('Please choose an available option before adding this item.');
+      return false;
+    }
+    if (quantity < 1 || quantity > variant.stockQuantity) {
+      window.alert(`Only ${variant.stockQuantity} units are available for ${variant.name}.`);
+      return false;
+    }
 
     // Prevent a double submission from a double-click, rapid click, or an
     // overlapping React event while the previous Add-to-bag request is pending.
@@ -422,6 +551,7 @@ function App() {
       const state = await commerceRequest('/commerce/cart/items/', {
         method: 'POST',
         body: JSON.stringify({ variant_id: variant.id, quantity }),
+        authenticated: Boolean(user),
       });
       setCartItems((state.cart || []).map(normalizeCartItem));
       setActiveProduct(null);
@@ -432,9 +562,11 @@ function App() {
       // after the first request has completed but before the second click
       // event is delivered. A later deliberate click still works normally.
       window.setTimeout(() => addToCartLock.current.delete(lockKey), 750);
+      return true;
     } catch (error) {
       addToCartLock.current.delete(lockKey);
       window.alert(error.message);
+      return false;
     }
   };
 
@@ -444,6 +576,7 @@ function App() {
       const state = await commerceRequest(`/commerce/cart/items/${itemId}/`, {
         method: 'PATCH',
         body: JSON.stringify({ quantity }),
+        authenticated: Boolean(user),
       });
       setCartItems((state.cart || []).map(normalizeCartItem));
     } catch (error) {
@@ -454,7 +587,7 @@ function App() {
   const removeCartItem = async (itemId) => {
     if (!commerceReady) return;
     try {
-      const state = await commerceRequest(`/commerce/cart/items/${itemId}/`, { method: 'DELETE' });
+      const state = await commerceRequest(`/commerce/cart/items/${itemId}/`, { method: 'DELETE', authenticated: Boolean(user) });
       setCartItems((state.cart || []).map(normalizeCartItem));
     } catch (error) {
       console.error(error);
@@ -462,11 +595,23 @@ function App() {
   };
 
   const handleAuthSuccess = (payload) => {
+    authGeneration.current += 1;
     setUser(payload.user);
     const state = normalizeCommerceState(payload.commerce || {});
     setCartItems(state.cart || []);
     setLiked(state.wishlist_product_ids || []);
     setCommerceReady(true);
+    if (payload.commerce?.merge_status === 'guest_session_not_found' || payload.commerce?.merge_status === 'invalid_guest_token') {
+      window.alert('We could not find your previous guest bag. Your account is still signed in; please add the items again.');
+    } else if (payload.commerce?.merge_status === 'guest_session_already_authenticated') {
+      window.alert('This guest bag is already linked to an account. Your account bag is unchanged.');
+    } else if (Array.isArray(payload.commerce?.merge_skipped) && payload.commerce.merge_skipped.length) {
+      window.alert(`${payload.commerce.merge_skipped.length} item(s) could not be moved into your account because stock or availability changed.`);
+    }
+    fetchCommerceState({ authenticated: true }).then((freshState) => {
+      setCartItems(freshState.cart || []);
+      setLiked(freshState.wishlist_product_ids || []);
+    }).catch((error) => console.warn('Unable to refresh authenticated commerce state.', error));
     setAccountOpen(false);
     if (checkoutAfterAuth) {
       setCheckoutAfterAuth(false);
@@ -486,9 +631,9 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleLogout = () => {
-    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
-    window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+  const handleLogout = async () => {
+    try { const csrfToken = await ensureAnalyticsCsrf(); await fetch(`${API_BASE_URL}/auth/logout/`, { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'X-CSRFToken': csrfToken } }); } catch (error) { console.warn('Logout request unavailable.', error.message); }
+    clearAuthState();
     setUser(null);
     setAccountOpen(false);
     fetchCommerceState().then((state) => {
@@ -500,12 +645,15 @@ function App() {
   return (
     <div className="site-shell">
       <AnnouncementBar />
+      {apiUnavailable && <div className="service-notice" role="status">The store service is unavailable. Showing illustrative catalog data in browse-only mode; cart, account and orders are not being persisted.</div>}
+      {DEMO_MODE && <div className="demo-notice" role="note">Demonstration store: orders are for demonstration purposes only. No payment will be collected or delivery promised.</div>}
       <Header
         dark={dark}
         setDark={setDark}
         menuOpen={menuOpen}
         setMenuOpen={setMenuOpen}
-        setCartOpen={setCartOpen}
+        setCartOpen={(open) => { setCartOpen(open); if (open) requestAnimationFrame(() => cartTriggerRef.current?.focus()); }}
+        cartTriggerRef={cartTriggerRef}
         setSearchOpen={(open) => { setSearchOpen(open); if (open) setSearchQuery(''); }}
         user={user}
         onAccount={() => setAccountOpen(true)}
@@ -717,7 +865,7 @@ function AccountModal({ open, user, onClose, onSuccess, onUserUpdate, onCommerce
         <div className="orders-list">{orders.map(order => <article className="order-card" key={order.id}>
           <button className="order-card-main" onClick={() => loadOrder(order.order_number)}>
             <div className="order-card-head"><div><span className="kicker">{order.order_number}</span><small>{new Date(order.created_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</small></div><strong>₹{Number(order.total).toLocaleString('en-IN')}</strong></div>
-            <div className="order-card-status"><span className={`order-status status-${order.status}`}>{order.status.replaceAll('_',' ')}</span><span className={`order-status payment-${order.payment_status}`}>{order.payment_status}</span></div>
+            <div className="order-card-status"><span className={`order-status status-${order.status}`}>{order.status.replaceAll('_',' ')}</span><span className={`order-status payment-${order.payment_status}`}>{order.is_demo_order ? 'Demo · no payment' : order.payment_status}</span></div>
             <div className="order-card-items">{order.items.slice(0,3).map(item => <div key={item.id}><span>{item.product_name} · {item.variant_name} × {item.quantity}</span><strong>₹{Number(item.line_total).toLocaleString('en-IN')}</strong></div>)}{order.items.length>3 && <small>+ {order.items.length-3} more item(s)</small>}</div>
           </button>
           <button className="text-link order-view-link" onClick={() => loadOrder(order.order_number)}>View details <ArrowRight size={14}/></button>
@@ -731,7 +879,7 @@ function AccountModal({ open, user, onClose, onSuccess, onUserUpdate, onCommerce
         {selectedOrder.status === 'cancelled' && <div className="order-cancelled-note">This order was cancelled.</div>}
         <div className="order-detail-grid"><div className="order-detail-card"><span className="kicker">Items</span>{selectedOrder.items.map(item=><div className="detail-item" key={item.id}><img src={item.image_url || '/demo/product-placeholder.svg'} alt=""/><div><strong>{item.product_name}</strong><small>{item.variant_name} · Qty {item.quantity}</small><small>₹{Number(item.unit_price).toLocaleString('en-IN')} each</small></div><b>₹{Number(item.line_total).toLocaleString('en-IN')}</b></div>)}</div>
         <div className="order-detail-side"><div className="order-detail-card"><span className="kicker">Delivery</span><p><strong>{selectedOrder.full_name}</strong><br/>{selectedOrder.address_line1}{selectedOrder.address_line2 ? `, ${selectedOrder.address_line2}` : ''}<br/>{selectedOrder.city}, {selectedOrder.state} — {selectedOrder.pincode}<br/>{selectedOrder.phone}</p><small>{selectedOrder.shipping_method === 'express' ? 'Express delivery' : 'Standard delivery'}</small></div>
-        <div className="order-detail-card"><span className="kicker">Payment</span><p><strong>{selectedOrder.payment_status === 'paid' ? 'Paid' : selectedOrder.payment_status}</strong><br/>{selectedOrder.payment?.gateway ? selectedOrder.payment.gateway : 'Online payment'}{selectedOrder.payment?.gateway_payment_id ? ` · ${selectedOrder.payment.gateway_payment_id}` : ''}</p></div>
+        <div className="order-detail-card"><span className="kicker">{selectedOrder.is_demo_order ? 'Demonstration order' : 'Payment'}</span><p><strong>{selectedOrder.is_demo_order ? 'No payment collected' : selectedOrder.payment_status === 'paid' ? 'Paid' : selectedOrder.payment_status}</strong><br/>{selectedOrder.is_demo_order ? 'This order is for demonstration purposes only.' : `${selectedOrder.payment?.gateway ? selectedOrder.payment.gateway : 'Online payment'}${selectedOrder.payment?.gateway_payment_id ? ` · ${selectedOrder.payment.gateway_payment_id}` : ''}`}</p></div>
         <div className="order-detail-card order-total-card"><div><span>Subtotal</span><b>₹{Number(selectedOrder.subtotal).toLocaleString('en-IN')}</b></div><div><span>Shipping</span><b>{Number(selectedOrder.shipping_amount) ? `₹${Number(selectedOrder.shipping_amount).toLocaleString('en-IN')}` : 'Free'}</b></div><div className="grand"><span>Total</span><b>₹{Number(selectedOrder.total).toLocaleString('en-IN')}</b></div></div></div></div>
       </div>}
 
@@ -751,7 +899,7 @@ function AccountAuthModal({ open, onSuccess, onClose }) {
   return <div className="account-backdrop" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><motion.div className="account-modal" initial={{opacity:0,y:18}} animate={{opacity:1,y:0}}><button className="icon-btn account-close" onClick={onClose}><X size={19}/></button><span className="kicker">SUHAASA account</span><h2>{mode==='login'?'Welcome back.':'Create your account.'}</h2><p>{mode==='login'?'Sign in to keep your bag and wishlist with you.':'Create an account to save your bag, wishlist and orders.'}</p><form className="account-form" onSubmit={submit}>{mode==='register'&&<div className="account-name-row"><input value={firstName} onChange={e=>setFirstName(e.target.value)} placeholder="First name" autoComplete="given-name"/><input value={lastName} onChange={e=>setLastName(e.target.value)} placeholder="Last name" autoComplete="family-name"/></div>}<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="Email address" autoComplete="email" required/><input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={8} required/>{error&&<div className="account-error">{error}</div>}<button className="primary-btn full" disabled={busy}>{busy?'Please wait…':mode==='login'?'Sign in':'Create account'} <ArrowRight size={16}/></button></form><button className="account-switch" onClick={()=>setMode(mode==='login'?'register':'login')}>{mode==='login'?'New to SUHAASA? Create an account':'Already have an account? Sign in'}</button></motion.div></div>;
 }
 
-function Header({ dark, setDark, menuOpen, setMenuOpen, setCartOpen, setSearchOpen, likedCount, cartCount, onShop, onKurtas, onHomeTextiles, onWishlist, onStory, onHome, user, onAccount }) {
+function Header({ dark, setDark, menuOpen, setMenuOpen, setCartOpen, cartTriggerRef, setSearchOpen, likedCount, cartCount, onShop, onKurtas, onHomeTextiles, onWishlist, onStory, onHome, user, onAccount }) {
   return (
     <header className="header">
       <button className="mobile-menu-btn icon-btn" onClick={() => setMenuOpen(!menuOpen)} aria-label="Open menu">
@@ -781,7 +929,7 @@ function Header({ dark, setDark, menuOpen, setMenuOpen, setCartOpen, setSearchOp
             </motion.span>
           </AnimatePresence>
         </button>
-        <button className="cart-btn" onClick={() => setCartOpen(true)} aria-label="Open cart">
+        <button ref={cartTriggerRef} className="cart-btn" onClick={() => setCartOpen(true)} aria-label="Open cart">
           <ShoppingBag size={19} />
           <span>Bag</span>
           <span className="cart-count">{cartCount}</span>
@@ -995,14 +1143,37 @@ function MobileMenu({ onClose, onShop, onKurtas, onHomeTextiles, onWishlist, onS
 }
 
 function CartDrawer({ items, onUpdateQuantity, onRemove, onClose, onShop, onCheckout }) {
-  const subtotal = items.reduce((sum, item) => sum + Number(item.price.replace(/[^0-9]/g, '')) * item.quantity, 0);
+  const subtotalPaise = items.reduce((sum, item) => sum + itemPricePaise(item) * item.quantity, 0);
   const updateQty = (item, delta) => onUpdateQuantity(item.cartItemId, Math.max(1, item.quantity + delta));
   const remove = (item) => onRemove(item.cartItemId);
-  return <motion.div className="drawer-backdrop" role="presentation" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><motion.aside role="dialog" aria-modal="true" aria-labelledby="cart-title" className="cart-drawer" initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }} transition={{ duration: .45, ease }}><div className="drawer-head"><div><span className="kicker">Your bag</span><h2 id="cart-title">{items.reduce((sum, item) => sum + item.quantity, 0)} {items.reduce((sum, item) => sum + item.quantity, 0) === 1 ? 'item' : 'items'}</h2></div><button className="icon-btn" onClick={onClose}><X /></button></div>{items.length ? <><div className="cart-items">{items.map(item => <div className="cart-item" key={item.cartItemId}><img src={item.image} alt={item.name} /><div className="cart-item-info"><span>{item.category}</span><h3>{item.name}</h3><small>Size {item.size}</small><div className="cart-item-bottom"><div className="qty-control"><button type="button" aria-label={`Decrease ${item.name} quantity`} onClick={() => updateQty(item, -1)}>−</button><b aria-live="polite">{item.quantity}</b><button type="button" aria-label={`Increase ${item.name} quantity`} onClick={() => updateQty(item, 1)}>+</button></div><strong>₹{Number(item.price.replace(/[^0-9]/g, '')) * item.quantity}</strong></div><button className="remove-link" onClick={() => remove(item)}>Remove</button></div></div>)}</div><div className="cart-summary"><div className="shipping-progress"><div><span>{subtotal >= 1499 ? 'You unlocked free shipping.' : `Add ₹${(1499 - subtotal).toLocaleString('en-IN')} for free shipping.`}</span><span>{Math.min(100, Math.round(subtotal / 1499 * 100))}%</span></div><span className="progress-track"><i style={{width:`${Math.min(100, subtotal / 1499 * 100)}%`}} /></span></div><div><span>Subtotal</span><strong>₹{subtotal.toLocaleString('en-IN')}</strong></div><p>Shipping and taxes calculated at checkout.</p><button className="primary-btn full" onClick={onCheckout}>Proceed to checkout <ArrowRight size={17} /></button></div></> : <div className="cart-empty"><ShoppingBag size={28} /><h3>Your bag is waiting.</h3><p>Beautiful things are better when they're chosen slowly.</p><button className="primary-btn" onClick={onShop}>Explore collection</button></div>}</motion.aside></motion.div>;
+  return <motion.div className="drawer-backdrop" role="presentation" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><motion.aside role="dialog" aria-modal="true" aria-labelledby="cart-title" className="cart-drawer" initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }} transition={{ duration: .45, ease }}><div className="drawer-head"><div><span className="kicker">Your bag</span><h2 id="cart-title">{items.reduce((sum, item) => sum + item.quantity, 0)} {items.reduce((sum, item) => sum + item.quantity, 0) === 1 ? 'item' : 'items'}</h2></div><button className="icon-btn" onClick={onClose}><X /></button></div>{items.length ? <><div className="cart-items">{items.map(item => <div className="cart-item" key={item.cartItemId}><img src={item.image} alt={item.name} /><div className="cart-item-info"><span>{item.category}</span><h3>{item.name}</h3><small>Size {item.size}</small><div className="cart-item-bottom"><div className="qty-control"><button type="button" aria-label={`Decrease ${item.name} quantity`} onClick={() => updateQty(item, -1)}>−</button><b aria-live="polite">{item.quantity}</b><button type="button" aria-label={`Increase ${item.name} quantity`} onClick={() => updateQty(item, 1)}>+</button></div><strong>₹{formatPaise(itemPricePaise(item) * item.quantity)}</strong></div><button className="remove-link" onClick={() => remove(item)}>Remove</button></div></div>)}</div><div className="cart-summary"><div className="shipping-progress"><div><span>{subtotalPaise >= 149900 ? 'You unlocked free shipping.' : `Add ₹${formatPaise(149900 - subtotalPaise)} for free shipping.`}</span><span>{Math.min(100, Math.round(subtotalPaise / 149900 * 100))}%</span></div><span className="progress-track"><i style={{width:`${Math.min(100, subtotalPaise / 149900 * 100)}%`}} /></span></div><div><span>Subtotal</span><strong>₹{formatPaise(subtotalPaise)}</strong></div><p>Shipping and taxes calculated at checkout.</p><button className="primary-btn full" onClick={onCheckout}>Proceed to checkout <ArrowRight size={17} /></button></div></> : <div className="cart-empty"><ShoppingBag size={28} /><h3>Your bag is waiting.</h3><p>Beautiful things are better when they're chosen slowly.</p><button className="primary-btn" onClick={onShop}>Explore collection</button></div>}</motion.aside></motion.div>;
 }
 
 function CheckoutPage({ items, setItems, user, onBack }) {
   const [placedOrder, setPlacedOrder] = useState(null);
+  const checkoutFingerprint = checkoutCartFingerprint(items);
+  const checkoutIdempotencyKey = useRef(null);
+  const checkoutContext = useRef({ userId: user?.id || null, cartFingerprint: checkoutFingerprint });
+  if (checkoutContext.current.userId !== (user?.id || null) || checkoutContext.current.cartFingerprint !== checkoutFingerprint) {
+    checkoutIdempotencyKey.current = null;
+    checkoutContext.current = { userId: user?.id || null, cartFingerprint: checkoutFingerprint };
+  }
+  const storedAttempt = user ? getStoredCheckoutAttempt(user.id, checkoutFingerprint) : null;
+  if (!checkoutIdempotencyKey.current) {
+    checkoutIdempotencyKey.current = storedAttempt?.key || crypto.randomUUID();
+    if (user && !storedAttempt) {
+      storeCheckoutAttempt({
+        key: checkoutIdempotencyKey.current,
+        userId: user.id,
+        cartFingerprint: checkoutFingerprint,
+        detailsFingerprint: '',
+        orderNumber: null,
+      });
+    }
+  }
+  const leaveCheckout = () => {
+    onBack();
+  };
   const [shipping, setShipping] = useState('standard');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -1022,14 +1193,50 @@ function CheckoutPage({ items, setItems, user, onBack }) {
     }).catch(() => {});
   }, [user]);
 
-  const subtotal = items.reduce((sum, item) => sum + Number(item.price.replace(/[^0-9]/g, '')) * item.quantity, 0);
-  const shippingCost = subtotal >= 1499 && shipping === 'standard' ? 0 : shipping === 'express' ? 149 : 99;
-  const total = subtotal + shippingCost;
+  const subtotalPaise = items.reduce((sum, item) => sum + itemPricePaise(item) * item.quantity, 0);
+  const shippingCostPaise = subtotalPaise >= 149900 && shipping === 'standard' ? 0 : shipping === 'express' ? 14900 : 9900;
+  const totalPaise = subtotalPaise + shippingCostPaise;
   const update = (key, value) => setForm(current => ({ ...current, [key]: value }));
   const canPlace = form.name && form.email && form.phone && form.address && form.city && form.state && form.pincode && !busy;
 
   const placeOrder = async () => {
     if (!canPlace) return;
+
+    const currentDetailsFingerprint = checkoutDetailsFingerprint(form, shipping);
+    const currentCartFingerprint = checkoutCartFingerprint(items);
+    const stored = getStoredCheckoutAttempt(user.id, currentCartFingerprint);
+    if (stored?.key === checkoutIdempotencyKey.current && stored.detailsFingerprint && stored.detailsFingerprint !== currentDetailsFingerprint) {
+      if (stored.orderNumber) {
+        try {
+          await commerceRequest(`/orders/${stored.orderNumber}/cancel/`, { method: 'POST', body: JSON.stringify({}) });
+        } catch (cancelError) {
+          setError(cancelError.message || 'The earlier checkout attempt could not be closed. Please retry.');
+          return;
+        }
+      }
+      clearCheckoutAttempt(stored);
+      checkoutIdempotencyKey.current = crypto.randomUUID();
+    }
+    const priorAttempts = Object.values(getCheckoutAttempts()).filter(attempt =>
+      attempt.userId === user.id && attempt.orderNumber && attempt.key !== checkoutIdempotencyKey.current
+    );
+    for (const priorAttempt of priorAttempts) {
+      try {
+        await commerceRequest(`/orders/${priorAttempt.orderNumber}/cancel/`, { method: 'POST', body: JSON.stringify({}) });
+        clearCheckoutAttempt(priorAttempt);
+      } catch (cancelError) {
+        setError(cancelError.message || 'An earlier checkout attempt could not be closed. Please retry.');
+        return;
+      }
+    }
+    storeCheckoutAttempt({
+      key: checkoutIdempotencyKey.current,
+      userId: user.id,
+      cartFingerprint: currentCartFingerprint,
+      detailsFingerprint: currentDetailsFingerprint,
+      orderNumber: stored?.orderNumber || null,
+    });
+
     setBusy(true); setError('');
     try {
       const order = await commerceRequest('/orders/create/', {
@@ -1039,12 +1246,27 @@ function CheckoutPage({ items, setItems, user, onBack }) {
           email: form.email,
           phone: form.phone,
           address: form.address,
+          address_line2: form.address_line2,
           city: form.city,
           state: form.state,
           pincode: form.pincode,
           shipping_method: shipping,
         }),
+        headers: { 'Idempotency-Key': checkoutIdempotencyKey.current },
       });
+
+      const currentAttempt = getStoredCheckoutAttempt(user.id, currentCartFingerprint);
+      if (currentAttempt) {
+        storeCheckoutAttempt({ ...currentAttempt, orderNumber: order.order_number });
+      }
+
+      if (DEMO_MODE) {
+        const completedAttempt = getStoredCheckoutAttempt(user.id, checkoutCartFingerprint(items));
+        if (completedAttempt) clearCheckoutAttempt(completedAttempt);
+        setPlacedOrder(order);
+        setItems([]);
+        return;
+      }
 
       const payment = await commerceRequest('/payments/create/', {
         method: 'POST',
@@ -1076,6 +1298,8 @@ function CheckoutPage({ items, setItems, user, onBack }) {
                 razorpay_signature: response.razorpay_signature,
               }),
             });
+            const completedAttempt = getStoredCheckoutAttempt(user.id, checkoutCartFingerprint(items));
+            if (completedAttempt) clearCheckoutAttempt(completedAttempt);
             setPlacedOrder(verified);
             setItems([]);
           } catch (verifyError) {
@@ -1104,7 +1328,7 @@ function CheckoutPage({ items, setItems, user, onBack }) {
   };
 
   if (placedOrder) {
-    return <section className="checkout-page section"><div className="checkout-success"><div className="success-mark"><Check size={25}/></div><span className="kicker">Order confirmed</span><h1>Thank you for choosing <em>SUHAASA.</em></h1><p>Your order <strong>{placedOrder.order_number}</strong> has been created successfully. Payment has been securely received and your order is now confirmed.</p><div className="success-order-total"><span>Order {placedOrder.order_number}</span><strong>₹{Number(placedOrder.total).toLocaleString('en-IN')}</strong></div><div className="success-confirmation-meta"><span>{placedOrder.items?.length || 0} line item(s)</span><span>{placedOrder.shipping_method === 'express' ? 'Express delivery' : 'Standard delivery'}</span><span>Payment received</span></div><div className="success-actions"><button className="primary-btn" onClick={onBack}>Continue shopping <ArrowRight size={16}/></button></div></div></section>;
+    return <section className="checkout-page section"><div className="checkout-success"><div className="success-mark"><Check size={25}/></div><span className="kicker">{DEMO_MODE ? 'Demonstration order created' : 'Order confirmed'}</span><h1>Thank you for choosing <em>SUHAASA.</em></h1><p>{DEMO_MODE ? <>Order <strong>{placedOrder.order_number}</strong> was created for demonstration purposes. No payment was collected and this order is not a delivery commitment.</> : <>Your order <strong>{placedOrder.order_number}</strong> has been created successfully. Payment has been securely received and your order is now confirmed.</>}</p><div className="success-order-total"><span>Order {placedOrder.order_number}</span><strong>₹{Number(placedOrder.total).toLocaleString('en-IN')}</strong></div><div className="success-confirmation-meta"><span>{placedOrder.items?.length || 0} line item(s)</span><span>{placedOrder.shipping_method === 'express' ? 'Express delivery' : 'Standard delivery'}</span><span>{DEMO_MODE ? 'No payment collected' : 'Payment received'}</span></div><div className="success-actions"><button className="primary-btn" onClick={leaveCheckout}>Continue shopping <ArrowRight size={16}/></button></div></div></section>;
   }
 
   if (!items.length) return <section className="checkout-page section"><button className="back-link" onClick={onBack}><ArrowRight size={15} style={{ transform:'rotate(180deg)' }} /> Back to collection</button><div className="checkout-empty"><ShoppingBag size={28}/><h1>Your bag is empty.</h1><p>Add something you love before heading to checkout.</p><button className="primary-btn" onClick={onBack}>Explore collection <ArrowRight size={16}/></button></div></section>;
@@ -1112,19 +1336,19 @@ function CheckoutPage({ items, setItems, user, onBack }) {
   if (!user) return <section className="checkout-page section"><div className="checkout-login-required"><div className="success-mark"><User size={23}/></div><span className="kicker">Account required</span><h1>Sign in to <em>continue.</em></h1><p>SUHAASA orders are available to signed-in customers so your purchases, payments and order history stay connected to your account.</p><button className="primary-btn" onClick={onBack}>Return to bag <ArrowRight size={16}/></button></div></section>;
 
   return <section className="checkout-page section">
-    <div className="checkout-top"><button className="back-link" onClick={onBack}><ArrowRight size={15} style={{ transform:'rotate(180deg)' }} /> Back to collection</button><div className="checkout-steps"><span className="active">01 Details</span><span className="active">02 Delivery</span><span>03 Confirmation</span></div></div>
+    <div className="checkout-top"><button className="back-link" onClick={leaveCheckout}><ArrowRight size={15} style={{ transform:'rotate(180deg)' }} /> Back to collection</button><div className="checkout-steps"><span className="active">01 Details</span><span className="active">02 Delivery</span><span>03 Confirmation</span></div></div>
     <div className="checkout-layout">
       <div className="checkout-form">
-        <span className="kicker">Secure checkout</span><h1>Make it <em>yours.</em></h1><p className="checkout-intro">Your order total, shipping charge and stock are confirmed by the SUHAASA backend when you place the order.</p>
+        <span className="kicker">{DEMO_MODE ? 'Demonstration checkout' : 'Secure checkout'}</span><h1>Make it <em>yours.</em></h1><p className="checkout-intro">Your order total, shipping charge and stock are confirmed by the SUHAASA backend when you place the order.</p>{DEMO_MODE && <div className="demo-checkout-note" role="note">This is a demonstration store. Orders placed here are for demonstration purposes only. No payment will be collected.</div>}
         <div className="form-section"><div className="form-heading"><span>01</span><h2>Contact</h2></div><div className="form-grid"><label>Full name<input value={form.name} onChange={e=>update('name',e.target.value)} placeholder="Your name" autoComplete="name" /></label><label>Email<input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com" autoComplete="email" /></label><label>Phone<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="+91 98765 43210" autoComplete="tel" /></label></div></div>
         <div className="form-section"><div className="form-heading"><span>02</span><h2>Delivery address</h2></div><div className="form-grid"><label className="full-field">Address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="House / flat, street, locality" autoComplete="street-address" /></label><label className="full-field">Apartment / locality<input value={form.address_line2} onChange={e=>update('address_line2',e.target.value)} placeholder="Apartment, landmark (optional)" /></label><label>City<input value={form.city} onChange={e=>update('city',e.target.value)} placeholder="City" autoComplete="address-level2" /></label><label>State<input value={form.state} onChange={e=>update('state',e.target.value)} placeholder="State" autoComplete="address-level1" /></label><label>PIN code<input value={form.pincode} onChange={e=>update('pincode',e.target.value)} placeholder="000000" inputMode="numeric" autoComplete="postal-code" /></label></div></div>
-        <div className="form-section"><div className="form-heading"><span>03</span><h2>Delivery</h2></div><div className="shipping-options"><button type="button" className={shipping==='standard'?'selected':''} onClick={()=>setShipping('standard')}><span><b>Standard delivery</b><small>3–6 business days</small></span><strong>{subtotal >= 1499 ? 'Free' : '₹99'}</strong></button><button type="button" className={shipping==='express'?'selected':''} onClick={()=>setShipping('express')}><span><b>Express delivery</b><small>1–3 business days</small></span><strong>₹149</strong></button></div></div>
-        <div className="form-section"><div className="form-heading"><span>04</span><h2>Payment</h2></div><div className="payment-preview"><div><span className="payment-icon">◈</span><span><b>Secure online payment</b><small>Razorpay checkout supports UPI, cards and net banking in test/live mode.</small></span></div><span className="payment-status">Secure</span></div></div>
+        <div className="form-section"><div className="form-heading"><span>03</span><h2>Delivery</h2></div><div className="shipping-options"><button type="button" className={shipping==='standard'?'selected':''} onClick={()=>setShipping('standard')}><span><b>Standard delivery</b><small>3–6 business days</small></span><strong>{subtotalPaise >= 149900 ? 'Free' : '₹99'}</strong></button><button type="button" className={shipping==='express'?'selected':''} onClick={()=>setShipping('express')}><span><b>Express delivery</b><small>1–3 business days</small></span><strong>₹149</strong></button></div></div>
+        <div className="form-section"><div className="form-heading"><span>04</span><h2>{DEMO_MODE ? 'Demonstration order' : 'Payment'}</h2></div><div className="payment-preview"><div><span className="payment-icon">◈</span><span><b>{DEMO_MODE ? 'No payment required' : 'Secure online payment'}</b><small>{DEMO_MODE ? 'This employer demo does not collect payment or create payment records.' : 'Razorpay checkout supports UPI, cards and net banking in test/live mode.'}</small></span></div><span className="payment-status">{DEMO_MODE ? 'Demo only' : 'Secure'}</span></div></div>
         {error && <div className="account-error checkout-error">{error}</div>}
-        <button className="primary-btn checkout-submit" disabled={!canPlace} onClick={placeOrder}>{busy ? 'Opening secure payment…' : 'Pay securely'} <ArrowRight size={17}/></button>
-        <small className="checkout-disclaimer">You will complete payment in Razorpay's secure checkout. Your SUHAASA order total is calculated by the backend.</small>
+        <button className="primary-btn checkout-submit" disabled={!canPlace} onClick={placeOrder}>{busy ? (DEMO_MODE ? 'Creating demonstration order…' : 'Opening secure payment…') : (DEMO_MODE ? 'Place demonstration order' : 'Pay securely')} <ArrowRight size={17}/></button>
+        <small className="checkout-disclaimer">{DEMO_MODE ? 'No payment will be collected. This order is for demonstration purposes only.' : "You will complete payment in Razorpay's secure checkout. Your SUHAASA order total is calculated by the backend."}</small>
       </div>
-      <aside className="checkout-summary"><div className="summary-head"><span className="kicker">Your order</span><strong>{items.reduce((sum,item)=>sum+item.quantity,0)} items</strong></div><div className="summary-items">{items.map(item=><div className="summary-item" key={`${item.cartItemId}-${item.variantId}`}><img src={item.image} alt=""/><div><span>{item.category}</span><h3>{item.name}</h3><small>{item.size} · Qty {item.quantity}</small></div><strong>₹{(Number(item.price.replace(/[^0-9]/g,''))*item.quantity).toLocaleString('en-IN')}</strong></div>)}</div><div className="summary-totals"><div><span>Subtotal</span><strong>₹{subtotal.toLocaleString('en-IN')}</strong></div><div><span>Shipping</span><strong>{shippingCost ? `₹${shippingCost}` : 'Free'}</strong></div><div className="grand-total"><span>Total</span><strong>₹{total.toLocaleString('en-IN')}</strong></div></div><div className="summary-note"><Sparkles size={15}/><span>Thoughtfully packed with the same care as the pieces inside.</span></div></aside>
+      <aside className="checkout-summary"><div className="summary-head"><span className="kicker">Your order</span><strong>{items.reduce((sum,item)=>sum+item.quantity,0)} items</strong></div><div className="summary-items">{items.map(item=><div className="summary-item" key={`${item.cartItemId}-${item.variantId}`}><img src={item.image} alt=""/><div><span>{item.category}</span><h3>{item.name}</h3><small>{item.size} · Qty {item.quantity}</small></div><strong>₹{formatPaise(itemPricePaise(item) * item.quantity)}</strong></div>)}</div><div className="summary-totals"><div><span>Subtotal</span><strong>₹{formatPaise(subtotalPaise)}</strong></div><div><span>Shipping</span><strong>{shippingCostPaise ? `₹${formatPaise(shippingCostPaise)}` : 'Free'}</strong></div><div className="grand-total"><span>Total</span><strong>₹{formatPaise(totalPaise)}</strong></div></div><div className="summary-note"><Sparkles size={15}/><span>Thoughtfully packed with the same care as the pieces inside.</span></div></aside>
     </div>
   </section>;
 }
@@ -1132,11 +1356,18 @@ function CheckoutPage({ items, setItems, user, onBack }) {
 function ProductDetail({ product, liked, onToggleLike, onAdd, onBack, onQuickView }) {
   const [size, setSize] = useState(product.sizes?.[0] || (product.category === 'Kurtas' ? 'M' : 'Standard'));
   const [quantity, setQuantity] = useState(1);
+
+  useEffect(() => {
+    setSize(product.sizes?.[0] || (product.category === 'Kurtas' ? 'M' : 'Standard'));
+    setQuantity(1);
+    setActiveImage(product.image);
+  }, [product.id]);
   const [activeImage, setActiveImage] = useState(product.image);
   const [openInfo, setOpenInfo] = useState('details');
   const [sizeGuide, setSizeGuide] = useState(false);
   const sizes = product.sizes || (product.category === 'Kurtas' ? ['S','M','L','XL'] : ['Standard']);
-  const price = Number(product.price.replace(/[^0-9]/g, ''));
+  const selectedVariant = product.variants?.find((variant) => variant.name === size);
+  const availableStock = selectedVariant?.stockQuantity ?? 0;
 
   return (
     <section className="product-detail section">
@@ -1163,11 +1394,11 @@ function ProductDetail({ product, liked, onToggleLike, onAdd, onBack, onQuickVie
           <div className="detail-rule" /><div className="detail-highlights">{(product.highlights || []).map((item) => <span key={item}>{item}</span>)}</div>
           <div className="selector-block">
             <div className="selector-label"><span>{product.category === 'Kurtas' ? 'Select size' : 'Format'}</span>{product.category === 'Kurtas' && <button onClick={() => setSizeGuide(true)}>Size guide</button>}</div>
-            <div className="size-selector">{sizes.map(s => <button key={s} className={size === s ? 'selected' : ''} onClick={() => setSize(s)}>{s}</button>)}</div>
+            <div className="size-selector">{sizes.map(s => { const variant = product.variants?.find((item) => item.name === s); const unavailable = variant && !variant.inStock; return <button key={s} disabled={unavailable} className={size === s ? 'selected' : ''} onClick={() => { setSize(s); setQuantity(1); }}>{s}{unavailable ? ' · unavailable' : ''}</button>; })}</div>
           </div>
           <div className="selector-block">
             <div className="selector-label"><span>Quantity</span><span className="stock-note">In stock · ready to ship</span></div>
-            <div className="detail-quantity"><button type="button" aria-label="Decrease quantity" onClick={() => setQuantity(q => Math.max(1, q - 1))}>−</button><b aria-live="polite">{quantity}</b><button type="button" aria-label="Increase quantity" onClick={() => setQuantity(q => q + 1)}>+</button></div>
+            <div className="detail-quantity"><button type="button" aria-label="Decrease quantity" onClick={() => setQuantity(q => Math.max(1, q - 1))}>−</button><b aria-live="polite">{quantity}</b><button type="button" aria-label="Increase quantity" disabled={availableStock < 1 || quantity >= availableStock} onClick={() => setQuantity(q => Math.min(availableStock, q + 1))}>+</button></div>
           </div>
           <div className="detail-actions">
             <button className="primary-btn detail-add" onClick={() => onAdd(product, { size, quantity })}>Add to bag <ShoppingBag size={17} /></button>
@@ -1195,7 +1426,15 @@ function ProductDetail({ product, liked, onToggleLike, onAdd, onBack, onQuickVie
 function ProductModal({ product, onClose, onAdd }) {
   const [size, setSize] = useState(product.sizes?.[0] || 'M');
   const [quantity, setQuantity] = useState(1);
-  return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}><motion.div className="product-modal" role="dialog" aria-modal="true" aria-labelledby="quick-view-title" initial={{ opacity: 0, y: 20, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10 }} transition={{ duration: .35, ease }} onClick={(e) => e.stopPropagation()}><button className="modal-close icon-btn" onClick={onClose}><X /></button><div className="modal-image"><img src={product.image} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /></div><div className="modal-copy"><span className="product-category">{product.category}</span><h2 id="quick-view-title">{product.name}</h2><div className="modal-price">{product.price} {product.oldPrice && <del>{product.oldPrice}</del>}</div><p>{product.description}</p><div className="modal-meta"><span>★ {product.rating} · {product.reviews} reviews</span><span>{product.color} · {product.fabric}</span><span>{product.stock < 10 ? `Only ${product.stock} left` : 'In stock · ready to ship'}</span></div><div className="size-row"><span>{product.category === 'Kurtas' ? 'Size' : 'Format'}</span>{(product.sizes || ['Standard']).map(s => <button key={s} className={size === s ? 'selected' : ''} onClick={() => setSize(s)}>{s}</button>)}</div><div className="quantity-row"><span>Quantity</span><div className="qty-control"><button type="button" aria-label="Decrease quantity" onClick={() => setQuantity(q => Math.max(1, q - 1))}>−</button><b aria-live="polite">{quantity}</b><button type="button" aria-label="Increase quantity" onClick={() => setQuantity(q => q + 1)}>+</button></div></div><button className="primary-btn full" onClick={() => onAdd(product, { size, quantity })}>Add to bag <ShoppingBag size={17} /></button></div></motion.div></motion.div>;
+  const selectedVariant = product.variants?.find((variant) => variant.name === size);
+  const availableStock = selectedVariant?.stockQuantity ?? 0;
+
+  useEffect(() => {
+    setSize(product.sizes?.[0] || 'M');
+    setQuantity(1);
+  }, [product.id]);
+
+  return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}><motion.div className="product-modal" role="dialog" aria-modal="true" aria-labelledby="quick-view-title" initial={{ opacity: 0, y: 20, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10 }} transition={{ duration: .35, ease }} onClick={(e) => e.stopPropagation()}><button className="modal-close icon-btn" onClick={onClose}><X /></button><div className="modal-image"><img src={product.image} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /></div><div className="modal-copy"><span className="product-category">{product.category}</span><h2 id="quick-view-title">{product.name}</h2><div className="modal-price">{product.price} {product.oldPrice && <del>{product.oldPrice}</del>}</div><p>{product.description}</p><div className="modal-meta"><span>★ {product.rating} · {product.reviews} reviews</span><span>{product.color} · {product.fabric}</span><span>{product.stock < 10 ? `Only ${product.stock} left` : 'In stock · ready to ship'}</span></div><div className="size-row"><span>{product.category === 'Kurtas' ? 'Size' : 'Format'}</span>{(product.sizes || ['Standard']).map(s => { const variant = product.variants?.find((item) => item.name === s); const unavailable = variant && !variant.inStock; return <button key={s} disabled={unavailable} className={size === s ? 'selected' : ''} onClick={() => { setSize(s); setQuantity(1); }}>{s}{unavailable ? ' · unavailable' : ''}</button>; })}</div><div className="quantity-row"><span>Quantity</span><div className="qty-control"><button type="button" aria-label="Decrease quantity" onClick={() => setQuantity(q => Math.max(1, q - 1))}>−</button><b aria-live="polite">{quantity}</b><button type="button" aria-label="Increase quantity" disabled={availableStock < 1 || quantity >= availableStock} onClick={() => setQuantity(q => Math.min(availableStock, q + 1))}>+</button></div></div><button className="primary-btn full" onClick={() => onAdd(product, { size, quantity })}>Add to bag <ShoppingBag size={17} /></button></div></motion.div></motion.div>;
 }
 
 function ShopPage({ products, category, setCategory, catalogFilter, setCatalogFilter, sortBy, setSortBy, liked, toggleLike, onQuickView, onProductDetail, onBack }) {
@@ -1207,8 +1446,8 @@ function ShopPage({ products, category, setCategory, catalogFilter, setCatalogFi
     return categoryMatch && wishlistMatch;
   });
   const sorted = [...filtered].sort((a,b) => {
-    if (sortBy === 'price-low') return Number(a.price.replace(/[^0-9]/g,'')) - Number(b.price.replace(/[^0-9]/g,''));
-    if (sortBy === 'price-high') return Number(b.price.replace(/[^0-9]/g,'')) - Number(a.price.replace(/[^0-9]/g,''));
+    if (sortBy === 'price-low') return moneyToPaise(a.price) - moneyToPaise(b.price);
+    if (sortBy === 'price-high') return moneyToPaise(b.price) - moneyToPaise(a.price);
     if (sortBy === 'rating') return b.rating - a.rating || b.reviews - a.reviews;
     return a.id - b.id;
   });
@@ -1245,4 +1484,12 @@ function ShopPage({ products, category, setCategory, catalogFilter, setCatalogFi
 }
 
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(
+  window.location.pathname.startsWith('/admin-app') ? (
+    <React.Suspense fallback={<div className="admin-loading" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', fontFamily: 'sans-serif' }}><span style={{ letterSpacing: '.14em', fontSize: '24px', fontFamily: 'serif' }}>SVAASA</span><span>Preparing owner workspace…</span></div>}>
+      <AdminApp />
+    </React.Suspense>
+  ) : (
+    <App />
+  )
+);

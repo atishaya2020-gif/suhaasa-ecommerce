@@ -1,7 +1,7 @@
 import json
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 
 from .models import PageView
@@ -23,6 +23,39 @@ class AnalyticsTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(PageView.objects.count(), 1)
         self.assertEqual(PageView.objects.get().utm_source, "linkedin")
+
+    def test_csrf_bootstrap_sets_cookie(self):
+        client = Client(enforce_csrf_checks=True)
+        response = client.get('/api/analytics/csrf/')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('csrftoken', response.cookies)
+        self.assertTrue(response.json()['csrfToken'])
+
+    def test_tracking_with_bootstrapped_csrf_succeeds(self):
+        client = Client(enforce_csrf_checks=True)
+        bootstrap = client.get('/api/analytics/csrf/')
+        token = bootstrap.json()['csrfToken']
+        response = client.post('/api/analytics/track/', data=json.dumps({'visitor_id': 'v', 'session_id': 's', 'path': '/'}), content_type='application/json', HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(PageView.objects.count(), 1)
+
+    def test_tracking_requires_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        payload = json.dumps({'visitor_id': 'v', 'session_id': 's', 'path': '/'})
+        response = client.post('/api/analytics/track/', data=payload, content_type='application/json')
+        self.assertEqual(response.status_code, 403)
+
+    def test_tracking_rejects_invalid_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        client.get('/api/analytics/csrf/')
+        response = client.post('/api/analytics/track/', data=json.dumps({'visitor_id': 'v', 'session_id': 's', 'path': '/'}), content_type='application/json', HTTP_X_CSRFTOKEN='invalid')
+        self.assertEqual(response.status_code, 403)
+
+    def test_tracking_rejects_non_post_and_invalid_payload(self):
+        client = Client(enforce_csrf_checks=True)
+        self.assertEqual(client.get('/api/analytics/track/').status_code, 405)
+        response = client.post('/api/analytics/track/', data='not-json', content_type='application/json')
+        self.assertEqual(response.status_code, 403)
 
     def test_dashboard_requires_staff(self):
         response = self.client.get("/api/analytics/dashboard/")

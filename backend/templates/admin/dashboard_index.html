@@ -25,7 +25,13 @@
   @media(max-width:1200px){.suhaasa-dashboard-v4 .traffic-shell{grid-template-columns:1fr}}
 
   .suhaasa-dashboard-v4{max-width:1380px;position:relative}
-  .dash-leaf{position:absolute;right:-8px;top:-26px;width:150px;height:180px;opacity:.20;pointer-events:none}
+  .dash-leaf{display:none}
+   .ops-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+   .ops-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;border:1px solid var(--s-line);border-radius:9px;background:var(--s-card)}
+   .ops-item span{font-size:10px;color:var(--s-muted);font-weight:600}.ops-item strong{font-family:Georgia,serif;font-size:21px;color:var(--s-ink)}
+   .ops-item.warning{border-left:3px solid var(--s-gold)}.ops-item.alert{border-left:3px solid var(--s-terra)}
+   .dashboard-error{display:flex;align-items:center;gap:12px;margin-bottom:14px;padding:11px 13px;border:1px solid rgba(180,91,76,.42);border-left:3px solid var(--s-red);border-radius:9px;background:var(--s-card);color:var(--s-ink);font-size:11px}.dashboard-error span{color:var(--s-muted);flex:1}.dashboard-error button{border:1px solid var(--s-brown);border-radius:7px;background:var(--s-brown);color:#fff;padding:7px 11px;cursor:pointer}.dashboard-error button:focus-visible{outline:2px solid var(--s-terra);outline-offset:2px}
+   .demo-note{font-size:10px;color:var(--s-muted);margin-top:5px}
   .dash-leaf path{fill:none;stroke:var(--s-terra);stroke-width:1.5}
   .hero{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;margin:4px 0 25px;position:relative}
   .eyebrow{font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--s-terra);margin-bottom:8px}
@@ -70,6 +76,7 @@
   .store-footer{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:12px}.footer-card{background:var(--s-card);border:1px solid var(--s-line);border-radius:12px;padding:15px}.footer-card h3{font-family:Georgia,"Times New Roman",serif;font-size:17px;font-weight:600;margin:0 0 10px;color:var(--s-ink)}
 
   @media(max-width:1200px){.analytics-grid{grid-template-columns:1.4fr 1fr}.analytics-grid .top-pages{grid-column:1/-1}.metric-grid{grid-template-columns:repeat(2,1fr)}}
+   @media(max-width:600px){.ops-strip{grid-template-columns:1fr 1fr}.ops-item:last-child{grid-column:1/-1}.dashboard-error{align-items:flex-start;flex-wrap:wrap}.dashboard-error button{width:100%}}
   @media(max-width:850px){.hero{align-items:flex-start;flex-direction:column}.analytics-grid,.orders-grid,.store-footer{grid-template-columns:1fr}.metric-grid{grid-template-columns:1fr}.hero h1{font-size:34px}.dash-leaf{display:none}}
 </style>
 
@@ -79,6 +86,12 @@
   <div><div class="eyebrow">SVAASA / Store administration</div><h1>Good afternoon, {{ user.first_name|default:user.username }}.</h1><p>Here’s what’s happening with SVAASA today.</p></div>
   <div class="hero-actions"><div class="period" aria-label="Analytics period"><button data-period="7">7 days</button><button data-period="30" class="active">30 days</button><button data-period="90">90 days</button></div><a class="action primary" href="{% url 'admin:products_product_add' %}">+ Add product</a></div>
 </div>
+
+<section class="ops-strip" aria-label="Operational order queue">
+  <div class="ops-item warning"><span>Pending payment</span><strong id="metric-pending">0</strong></div>
+  <div class="ops-item warning"><span>Processing</span><strong id="metric-processing">0</strong></div>
+  <div class="ops-item alert"><span>Low-stock variants</span><strong id="metric-low-stock">0</strong></div>
+</section>
 
 <section class="metric-grid">
   <div class="metric"><div class="metric-icon">₹</div><div class="metric-label">Paid revenue</div><div class="metric-value" id="metric-revenue">₹0</div><div class="metric-note">Selected period</div><svg class="metric-spark" viewBox="0 0 80 38"><path d="M2 31C14 27 16 35 25 25s13 8 22-3 11 4 19-7 8-5 12-10"/></svg></div>
@@ -127,7 +140,7 @@
  const text=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};
  function render(data){
   const t=data.traffic||{},c=data.commerce||{},inv=data.inventory||{};
-  text('metric-revenue',money(c.revenue));text('metric-orders',fmt.format(c.orders||0));text('metric-orders-note',(c.paid_orders||0)+' paid');text('metric-visitors',fmt.format(t.visitors||0));text('metric-pageviews',fmt.format(t.pageviews||0));text('period-label',data.period_days||30);
+  text('metric-revenue',money(c.revenue));text('metric-orders',fmt.format(c.orders||0));text('metric-orders-note',(c.paid_orders||0)+' paid · '+(c.demo_orders||0)+' demo');text('metric-pending',fmt.format(c.pending_orders||0));text('metric-processing',fmt.format(c.processing_orders||0));text('metric-low-stock',fmt.format(inv.low_stock_variants||0));text('metric-visitors',fmt.format(t.visitors||0));text('metric-pageviews',fmt.format(t.pageviews||0));text('period-label',data.period_days||30);
   const daily=t.daily||[],values=daily.slice(-30),chart=document.getElementById('traffic-chart');chart.innerHTML='';const max=Math.max(1,...values.map(x=>Number(x.visitors||0)));
   values.forEach(x=>{const b=document.createElement('div');b.className='bar';b.style.height=Math.max(2,Math.round(Number(x.visitors||0)/max*175))+'px';b.dataset.label=x.day+': '+(x.visitors||0);chart.appendChild(b)});
   text('chart-start',values[0]?values[0].day:'—');text('chart-end',values.length?values[values.length-1].day:'—');document.getElementById('traffic-empty').style.display=values.some(x=>Number(x.visitors||0)>0)?'none':'block';
@@ -137,10 +150,10 @@
   const pages=document.getElementById('top-pages');pages.innerHTML='';(t.top_pages||[]).slice(0,5).forEach(r=>{const tr=document.createElement('tr');tr.innerHTML='<td>'+esc(r.path)+'</td><td>'+fmt.format(r.pageviews||0)+'</td>';pages.appendChild(tr)});if(!pages.children.length)pages.innerHTML='<tr><td colspan="2" class="empty">No page data yet.</td></tr>';
   const devices=document.getElementById('device-list');devices.innerHTML='';const deviceRows=t.devices||[];const deviceTotal=deviceRows.reduce((n,r)=>n+Number(r.visits||0),0);deviceRows.slice(0,3).forEach(r=>{const row=document.createElement('div');row.className='device-row';const pct=deviceTotal?Math.round(Number(r.visits||0)/deviceTotal*100):0;row.innerHTML='<div style="flex:1"><span>'+esc(r.device_type||'unknown')+'</span><div class="device-bar"><i style="width:'+pct+'%"></i></div></div><strong>'+fmt.format(r.visits||0)+'</strong>';devices.appendChild(row)});if(!devices.children.length)devices.innerHTML='<div class="empty">No device data yet.</div>';
   const sources=document.getElementById('source-list');sources.innerHTML='';const sourceRows=t.sources||[];sourceRows.slice(0,3).forEach(r=>{const row=document.createElement('div');row.className='source-row';row.innerHTML='<span>'+esc(r.utm_source||'Direct')+'</span><strong>'+fmt.format(r.visits||0)+'</strong>';sources.appendChild(row)});if(!sources.children.length)sources.innerHTML='<div class="empty">Direct</div>';
-  const orders=document.getElementById('orders-table');orders.innerHTML='';(c.recent_orders||[]).slice(0,6).forEach(o=>{const tr=document.createElement('tr');const date=o.created_at?new Date(o.created_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'—';tr.innerHTML='<td><a href="'+esc(o.admin_url||'#')+'">'+esc(o.order_number)+'</a></td><td>'+esc(o.full_name)+'</td><td><span class="pill '+esc(o.status)+'">'+esc(String(o.status).replaceAll('_',' '))+'</span></td><td><span class="pill '+esc(o.payment_status)+'">'+esc(o.payment_status)+'</span></td><td>'+money(o.total)+'</td><td>'+esc(date)+'</td>';orders.appendChild(tr)});if(!orders.children.length)orders.innerHTML='<tr><td colspan="6" class="empty">No orders in this period.</td></tr>';
+  const orders=document.getElementById('orders-table');orders.innerHTML='';(c.recent_orders||[]).slice(0,6).forEach(o=>{const tr=document.createElement('tr');const date=o.created_at?new Date(o.created_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'—';tr.innerHTML='<td><a href="'+esc(o.admin_url||'#')+'">'+esc(o.order_number)+'</a>'+(o.is_demo_order?'<div class="demo-note">DEMO — NO PAYMENT</div>':'')+'</td><td>'+esc(o.full_name)+'</td><td><span class="pill '+esc(o.status)+'">'+esc(String(o.status).replaceAll('_',' '))+'</span></td><td><span class="pill '+esc(o.payment_status)+'">'+esc(o.is_demo_order?'No payment':o.payment_status)+'</span></td><td>'+money(o.total)+'</td><td>'+esc(date)+'</td>';orders.appendChild(tr)});if(!orders.children.length)orders.innerHTML='<tr><td colspan="6" class="empty">No orders in this period.</td></tr>';
   const stock=document.getElementById('stock-list');stock.innerHTML='';(inv.low_stock||[]).slice(0,4).forEach(x=>{const e=document.createElement('div');e.className='stock-row';e.innerHTML='<div><strong>'+esc(x.product)+'</strong><small>'+esc(x.sku)+' · '+esc(x.variant)+'</small></div><span class="stock-badge">Only '+fmt.format(x.stock_quantity)+' left</span>';stock.appendChild(e)});if(!stock.children.length){stock.innerHTML='<div class="empty">No low-stock variants. You’re all set 🎉</div>'}
  }
- async function load(period){try{const r=await fetch('/api/analytics/dashboard/?period='+period,{credentials:'same-origin',headers:{Accept:'application/json'}});if(!r.ok)throw new Error('Unable to load dashboard');render(await r.json())}catch(e){console.error(e)}}
+ async function load(period){try{const r=await fetch('/api/analytics/dashboard/?period='+period,{credentials:'same-origin',headers:{Accept:'application/json'}});if(!r.ok)throw new Error('Unable to load dashboard');render(await r.json());document.getElementById('dashboard-error')?.remove()}catch(e){console.error(e);let error=document.getElementById('dashboard-error');if(!error){error=document.createElement('div');error.id='dashboard-error';error.className='dashboard-error';error.setAttribute('role','alert');error.innerHTML='<strong>Dashboard data is unavailable.</strong><span>Try again when the admin service is reachable.</span><button type="button">Retry</button>';document.querySelector('.suhaasa-dashboard-v4')?.prepend(error);error.querySelector('button').addEventListener('click',()=>{error.remove();load(period)})}}
  document.querySelectorAll('[data-period]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-period]').forEach(x=>x.classList.remove('active'));b.classList.add('active');load(b.dataset.period)}));load('30');
 })();
 </script>

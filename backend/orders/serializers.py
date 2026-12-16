@@ -50,7 +50,7 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
             "id", "order_number", "email", "full_name", "phone", "address_line1", "address_line2",
             "city", "state", "pincode", "shipping_method", "shipping_amount",
-            "subtotal", "total", "status", "payment_status", "created_at", "updated_at",
+            "subtotal", "total", "status", "payment_status", "is_demo_order", "created_at", "updated_at",
             "items", "payment", "refunds", "status_history",
         ]
         read_only_fields = fields

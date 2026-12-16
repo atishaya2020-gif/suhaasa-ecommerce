@@ -1,0 +1,8 @@
+{% extends "admin/change_list.html" %}
+{% block content %}
+<section class="svaasa-workspace-head">
+  <div><p class="svaasa-eyebrow">Catalog workspace</p><h1>Products</h1><p>Manage products, pricing, publication and stock visibility from one place.</p></div>
+  <a class="button" href="{% url 'admin:products_product_add' %}">Add product</a>
+</section>
+{{ block.super }}
+{% endblock %}

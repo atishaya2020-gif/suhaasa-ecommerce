@@ -1,6 +1,7 @@
 import uuid
 
 from django.conf import settings
+from django.db.models import Q
 from django.db import models
 
 from commerce.models import GuestSession
@@ -10,6 +11,7 @@ from products.models import Product, ProductVariant
 class Order(models.Model):
     STATUS_CHOICES = [
         ("pending_payment", "Pending payment"),
+        ("expired", "Payment expired"),
         ("placed", "Placed"),
         ("processing", "Processing"),
         ("shipped", "Shipped"),
@@ -43,9 +45,18 @@ class Order(models.Model):
     stock_reserved = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    checkout_idempotency_key = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    is_demo_order = models.BooleanField(default=False, db_index=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "checkout_idempotency_key"],
+                condition=~Q(checkout_idempotency_key=""),
+                name="unique_user_checkout_idempotency_key",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         if not self.order_number:

@@ -1,0 +1,5 @@
+{% extends "admin/change_form.html" %}
+{% block content %}
+<section class="svaasa-workspace-head svaasa-form-intro"><div><p class="svaasa-eyebrow">Catalog workspace</p><h1>{% if add %}Add product{% else %}Edit product{% endif %}</h1><p>Complete the product details, then use the variants and images sections below.</p></div></section>
+{{ block.super }}
+{% endblock %}

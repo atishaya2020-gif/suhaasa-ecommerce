@@ -1,0 +1,77 @@
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+
+
+User = get_user_model()
+
+
+class AdminSecurityTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = Client(enforce_csrf_checks=True)
+        self.staff = User.objects.create_user(
+            username="admin-security",
+            password="StrongPass123!",
+            is_staff=True,
+            is_superuser=True,
+        )
+        self.customer = User.objects.create_user(
+            username="admin-customer",
+            password="StrongPass123!",
+        )
+
+    def test_customer_cannot_access_admin(self):
+        self.client.force_login(self.customer)
+        response = self.client.get(reverse("admin:index"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/admin/login/", response["Location"])
+
+    def test_admin_login_sets_session_cookie_and_logout_clears_session(self):
+        login_url = reverse("admin:login")
+        login_page = self.client.get(login_url)
+        token = login_page.cookies["csrftoken"].value
+        response = self.client.post(
+            login_url,
+            {"username": self.staff.username, "password": "StrongPass123!", "csrfmiddlewaretoken": token},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("sessionid", response.cookies)
+        self.assertTrue(response.cookies["sessionid"]["httponly"])
+        self.assertEqual(response.cookies["sessionid"]["samesite"], "Lax")
+
+        csrf_token = self.client.cookies["csrftoken"].value
+        logout = self.client.post(
+            reverse("admin:logout"),
+            {"csrfmiddlewaretoken": csrf_token},
+        )
+        self.assertEqual(logout.status_code, 200)
+        self.assertFalse(self.client.session.get("_auth_user_id"))
+
+    def test_admin_login_rejects_missing_csrf(self):
+        response = self.client.post(
+            reverse("admin:login"),
+            {"username": self.staff.username, "password": "StrongPass123!"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    @override_settings(REST_FRAMEWORK={"DEFAULT_THROTTLE_RATES": {}})
+    def test_admin_login_throttle_rejects_repeated_attempts(self):
+        url = reverse("admin:login")
+        login_page = self.client.get(url)
+        token = login_page.cookies["csrftoken"].value
+        with patch("config.admin_security.ADMIN_LOGIN_LIMIT", 2):
+            for _ in range(2):
+                response = self.client.post(
+                    url,
+                    {"username": self.staff.username, "password": "wrong", "csrfmiddlewaretoken": token},
+                )
+                self.assertEqual(response.status_code, 200)
+            response = self.client.post(
+                url,
+                {"username": self.staff.username, "password": "wrong", "csrfmiddlewaretoken": token},
+            )
+        self.assertEqual(response.status_code, 429)

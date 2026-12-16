@@ -5,3 +5,5 @@ python-dotenv
 Pillow
 djangorestframework-simplejwt
 razorpay
+gunicorn==23.0.0
+psycopg[binary]==3.2.13

@@ -1,0 +1,13 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<section class="svaasa-workspace-head"><div><p class="svaasa-eyebrow">Inventory workspace</p><h1>Adjust stock</h1><p>Every change is validated and recorded in the inventory audit history.</p></div></section>
+<div class="svaasa-form-card">
+<form method="post" onsubmit="return window.confirm('Apply this stock adjustment and record it in history?');">{% csrf_token %}
+  <div class="svaasa-field"><label for="variant_id">Product variant</label><select id="variant_id" name="variant_id" required><option value="">Choose a variant</option>{% for variant in variants %}<option value="{{ variant.pk }}">{{ variant.product.name }} — {{ variant.name }} ({{ variant.sku }}, current {{ variant.stock_quantity }})</option>{% endfor %}</select></div>
+  <div class="svaasa-field"><label for="quantity_change">Stock change</label><input id="quantity_change" name="quantity_change" type="number" step="1" required placeholder="e.g. 10 or -2"><small>Use a positive number to add stock or a negative number to remove it. Stock cannot become negative.</small></div>
+  <div class="svaasa-field"><label for="reason">Reason</label><select id="reason" name="reason" required><option value="">Choose a reason</option>{% for value,label in reasons %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></div>
+  <div class="svaasa-field"><label for="note">Note <span>(optional)</span></label><textarea id="note" name="note" maxlength="255" rows="4"></textarea></div>
+  <div class="submit-row"><input type="submit" value="Apply stock adjustment"><a class="button cancel-link" href="{% url 'admin:products_inventory_workspace' %}">Cancel</a></div>
+</form>
+</div>
+{% endblock %}

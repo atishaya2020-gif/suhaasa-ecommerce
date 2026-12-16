@@ -1,0 +1,5 @@
+{% extends "admin/change_list.html" %}
+{% block content %}
+<section class="svaasa-workspace-head"><div><p class="svaasa-eyebrow">Operations workspace</p><h1>Inventory</h1><p>Review adjustment history and make safe, auditable stock changes.</p></div><a class="button" href="{% url 'admin:products_inventory_adjust_stock' %}">Adjust stock</a></section>
+{{ block.super }}
+{% endblock %}

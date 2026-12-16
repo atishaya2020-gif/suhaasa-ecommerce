@@ -1,13 +1,17 @@
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
+import logging
 
 from notifications.services import create_notification
+
+
+logger = logging.getLogger(__name__)
 
 from .models import Payment, Refund
 
@@ -41,6 +45,9 @@ def create_refund_request(*, order_id, requested_by=None, reason="cancellation",
         from orders.models import Order
 
         order = Order.objects.select_for_update().get(pk=order_id)
+        if order.is_demo_order:
+            raise ValidationError("Demonstration orders cannot enter the refund workflow.")
+
         payment = Payment.objects.select_for_update().filter(order=order).first()
 
         if order.payment_status != "paid" or not payment or payment.status != "captured":
@@ -172,6 +179,14 @@ def _mark_gateway_status_locked(refund, gateway_status, *, gateway_refund_id="",
     payment = Payment.objects.select_for_update().filter(order=refund.order).first()
     gateway_status = (gateway_status or "").lower()
 
+    # Webhook/sync events can arrive late or more than once. Terminal local
+    # states must never regress; an explicit retry of a failed refund is handled
+    # by request_razorpay_refund, not by a stale provider event.
+    if refund.status in {"processed", "cancelled"}:
+        return refund
+    if refund.status == "failed" and gateway_status not in {"failed"}:
+        return refund
+
     if gateway_refund_id:
         refund.gateway_refund_id = gateway_refund_id
     if raw_response is not None:
@@ -200,16 +215,10 @@ def _mark_gateway_status_locked(refund, gateway_status, *, gateway_refund_id="",
 
 
 def request_razorpay_refund(refund_id, *, changed_by=None):
-    """Create the real Razorpay normal refund using a durable idempotency key.
-
-    Network/5xx/409-while-processing errors leave the refund in Processing so a
-    retry can safely reuse the same idempotency key. Definitive 4xx failures are
-    marked Failed. A successful Razorpay response is reconciled immediately.
-    """
+    """Submit a refund without holding database locks across the network call."""
     with transaction.atomic():
         refund = Refund.objects.select_for_update().select_related("order").get(pk=refund_id)
         payment = Payment.objects.select_for_update().filter(order=refund.order).first()
-
         if not payment or payment.status != "captured" or refund.order.payment_status != "paid":
             raise ValidationError("Refund requires a captured, paid order.")
         if refund.order.status != "cancelled":
@@ -218,82 +227,80 @@ def request_razorpay_refund(refund_id, *, changed_by=None):
             return refund
         if refund.status == "cancelled":
             raise ValidationError("This refund request has been cancelled.")
-
+        if refund.status == "processing":
+            raise ValidationError("This refund request is already being processed; reconcile it before retrying.")
         if refund.status == "failed":
             refund.idempotency_key = str(uuid.uuid4())
-
         amount_paise = int((Decimal(refund.amount) * 100).quantize(Decimal("1")))
         if amount_paise <= 0:
             raise ValidationError("Refund amount must be greater than zero.")
-
+        idempotency_key = refund.idempotency_key
+        attempt_token = uuid.uuid4().hex
+        payment_id = payment.gateway_payment_id
+        order_number = refund.order.order_number
         refund.status = "processing"
-        refund.raw_response = {
-            **(refund.raw_response or {}),
-            "local": {"action": "refund_requested", "at": timezone.now().isoformat()},
-        }
-        refund.save(update_fields=["status", "idempotency_key", "raw_response", "updated_at"])
+        refund.attempt_token = attempt_token
+        refund.attempt_version += 1
+        refund.raw_response = {**(refund.raw_response or {}), "local": {"action": "refund_requested", "at": timezone.now().isoformat(), "attempt_version": refund.attempt_version}}
+        refund.save(update_fields=["status", "idempotency_key", "attempt_token", "attempt_version", "raw_response", "updated_at"])
 
-        _notify_staff(
-            refund,
-            "Refund sent to Razorpay",
-            f"{refund.order.order_number} refund of ₹{refund.amount:,.2f} was submitted to Razorpay.",
-        )
-
-        url = f"https://api.razorpay.com/v1/payments/{payment.gateway_payment_id}/refund"
-        payload = {"amount": amount_paise, "receipt": refund.order.order_number}
-        headers = {
-            "Content-Type": "application/json",
-            "X-Refund-Idempotency": refund.idempotency_key,
-        }
-
+    url = f"https://api.razorpay.com/v1/payments/{payment_id}/refund"
+    payload = {"amount": amount_paise, "receipt": order_number}
+    headers = {"Content-Type": "application/json", "X-Refund-Idempotency": idempotency_key}
+    try:
+        response = requests.post(url, auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET), json=payload, headers=headers, timeout=20)
         try:
-            response = requests.post(
-                url,
-                auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET),
-                json=payload,
-                headers=headers,
-                timeout=20,
-            )
-            try:
-                data = response.json()
-            except ValueError:
-                data = {"http_status": response.status_code, "text": response.text[:1000]}
-        except requests.RequestException as exc:
-            # Unknown gateway outcome: retain Processing and the SAME idempotency key.
-            refund.raw_response = {"exception": str(exc)}
-            refund.save(update_fields=["raw_response", "updated_at"])
-            return refund
+            data = response.json()
+        except ValueError:
+            data = {"http_status": response.status_code, "text": response.text[:1000]}
+    except requests.RequestException as exc:
+        logger.exception("Refund gateway request failed", extra={"event": "refund_gateway_failed", "refund_status": "processing"})
+        with transaction.atomic():
+            refund = Refund.objects.select_for_update().get(pk=refund_id)
+            if refund.attempt_token == attempt_token:
+                refund.raw_response = {"exception": str(exc)}
+                refund.save(update_fields=["raw_response", "updated_at"])
+        return refund
 
+    with transaction.atomic():
+        refund = Refund.objects.select_for_update().select_related("order").get(pk=refund_id)
+        if refund.status in {"processed", "cancelled"}:
+            return refund
+        if refund.attempt_token != attempt_token:
+            return refund
         if 200 <= response.status_code < 300:
-            refund.raw_response = data
             gateway_refund_id = str(data.get("id", "")).strip()
-            gateway_status = str(data.get("status", "pending")).lower()
-            if not gateway_refund_id:
-                # Successful response without an id is not safe to treat as complete.
+            payment_id_response = str(data.get("payment_id", "")).strip()
+            status_value = str(data.get("status", "")).lower().strip()
+            payment = Payment.objects.select_for_update().filter(order_id=refund.order_id).first()
+            valid_statuses = {"created", "pending", "processing", "processed", "failed"}
+            amount_matches = False
+            try:
+                amount_matches = int(data.get("amount")) == amount_paise
+            except (TypeError, ValueError):
+                amount_matches = False
+            valid_response = (
+                bool(gateway_refund_id)
+                and status_value in valid_statuses
+                and payment is not None
+                and payment_id_response == payment.gateway_payment_id
+                and data.get("currency") == refund.currency
+                and amount_matches
+            )
+            if not valid_response:
+                refund.raw_response = data
                 refund.save(update_fields=["raw_response", "updated_at"])
                 return refund
-            return _mark_gateway_status_locked(
-                refund,
-                gateway_status,
-                gateway_refund_id=gateway_refund_id,
-                raw_response=data,
-            )
-
-        # 409 may mean the same idempotent request is still being processed.
-        if response.status_code == 409:
-            refund.raw_response = data
-            refund.save(update_fields=["raw_response", "updated_at"])
+            return _mark_gateway_status_locked(refund, status_value, gateway_refund_id=gateway_refund_id, raw_response=data)
+        if refund.attempt_token != attempt_token:
             return refund
-
-        refund.status = "failed"
         refund.raw_response = data
-        refund.processed_by = changed_by
-        refund.save(update_fields=["status", "raw_response", "processed_by", "updated_at"])
-        _notify_staff(
-            refund,
-            "Refund failed",
-            f"{refund.order.order_number} Razorpay refund failed with HTTP {response.status_code}.",
-        )
+        if response.status_code != 409:
+            refund.status = "failed"
+            refund.processed_by = changed_by
+            refund.save(update_fields=["status", "raw_response", "processed_by", "updated_at"])
+        else:
+            refund.save(update_fields=["raw_response", "updated_at"])
         return refund
 
 
@@ -302,26 +309,55 @@ def sync_razorpay_refund(refund_id, *, changed_by=None):
         refund = Refund.objects.select_for_update().select_related("order").get(pk=refund_id)
         if not refund.gateway_refund_id:
             raise ValidationError("There is no Razorpay refund ID to sync yet.")
+        gateway_refund_id = refund.gateway_refund_id
+        order_id = refund.order_id
 
+    try:
         response = requests.get(
-            f"https://api.razorpay.com/v1/refunds/{refund.gateway_refund_id}",
+            f"https://api.razorpay.com/v1/refunds/{gateway_refund_id}",
             auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET),
             timeout=20,
         )
-        try:
-            data = response.json()
-        except ValueError:
-            data = {"http_status": response.status_code, "text": response.text[:1000]}
+    except requests.RequestException as exc:
+        logger.exception("Refund reconciliation lookup failed", extra={"event": "refund_reconciliation_failed", "refund_status": "processing"})
+        with transaction.atomic():
+            refund = Refund.objects.select_for_update().get(pk=refund_id)
+            refund.raw_response = {"error": "provider_lookup_failed", "exception": str(exc)}
+            refund.save(update_fields=["raw_response", "updated_at"])
+        raise ValidationError("Razorpay refund status could not be established; retry reconciliation.") from exc
+    try:
+        data = response.json()
+    except ValueError:
+        data = {"http_status": response.status_code, "text": response.text[:1000]}
 
-        if not 200 <= response.status_code < 300:
+    if not 200 <= response.status_code < 300:
+        with transaction.atomic():
+            refund = Refund.objects.select_for_update().get(pk=refund_id)
             refund.raw_response = data
             refund.save(update_fields=["raw_response", "updated_at"])
-            raise ValidationError(f"Razorpay refund lookup failed with HTTP {response.status_code}.")
+        raise ValidationError(f"Razorpay refund lookup failed with HTTP {response.status_code}.")
 
+    returned_id = str(data.get("id", "")).strip()
+    if returned_id != gateway_refund_id:
+        raise ValidationError("Razorpay refund response identifier does not match the local refund.")
+    payment_id = str(data.get("payment_id", "")).strip()
+    with transaction.atomic():
+        refund = Refund.objects.select_for_update().select_related("order").get(pk=refund_id)
+        payment = Payment.objects.select_for_update().filter(order_id=order_id).first()
+        if payment_id and (not payment or payment_id != payment.gateway_payment_id):
+            raise ValidationError("Razorpay refund response belongs to a different payment.")
+        if data.get("currency") and data.get("currency") != refund.currency:
+            raise ValidationError("Razorpay refund currency does not match the local refund.")
+        if "amount" in data:
+            try:
+                if Decimal(str(data["amount"])) / Decimal("100") != refund.amount:
+                    raise ValidationError("Razorpay refund amount does not match the local refund.")
+            except (TypeError, ValueError, InvalidOperation):
+                raise ValidationError("Razorpay refund amount is invalid.")
         return _mark_gateway_status_locked(
             refund,
             data.get("status", "pending"),
-            gateway_refund_id=data.get("id", refund.gateway_refund_id),
+            gateway_refund_id=returned_id,
             raw_response=data,
         )
 
@@ -340,6 +376,22 @@ def apply_refund_webhook(*, event, refund_entity):
         )
         if not refund:
             return None
+
+        payment = Payment.objects.select_for_update().filter(order=refund.order).first()
+        entity_payment_id = str(refund_entity.get("payment_id", "")).strip()
+        entity_order_id = str(refund_entity.get("order_id", "")).strip()
+        if entity_payment_id and (not payment or entity_payment_id != payment.gateway_payment_id):
+            return None
+        if entity_order_id and (not payment or entity_order_id != payment.gateway_order_id):
+            return None
+        if "currency" in refund_entity and refund_entity.get("currency") != refund.currency:
+            return None
+        if "amount" in refund_entity:
+            try:
+                if Decimal(str(refund_entity.get("amount"))) / Decimal("100") != refund.amount:
+                    return None
+            except Exception:
+                return None
 
         status_value = str(refund_entity.get("status", "")).lower()
         if event == "refund.processed":

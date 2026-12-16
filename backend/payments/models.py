@@ -5,6 +5,20 @@ import uuid
 from orders.models import Order
 
 
+class WebhookEvent(models.Model):
+    event_id = models.CharField(max_length=128, unique=True)
+    event = models.CharField(max_length=80)
+    state = models.CharField(max_length=20, default="received")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    claim_token = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
 class Payment(models.Model):
     STATUS_CHOICES = [
         ("created", "Created"),
@@ -50,6 +64,8 @@ class Refund(models.Model):
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="pending")
     gateway_refund_id = models.CharField(max_length=100, blank=True, db_index=True)
     idempotency_key = models.CharField(max_length=64, unique=True, default=uuid.uuid4)
+    attempt_token = models.CharField(max_length=64, null=True, blank=True)
+    attempt_version = models.PositiveIntegerField(default=0, editable=False)
     raw_response = models.JSONField(default=dict, blank=True)
     requested_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,

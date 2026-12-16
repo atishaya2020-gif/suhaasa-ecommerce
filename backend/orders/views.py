@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -30,26 +32,95 @@ def _validate_payload(request):
     return method, None
 
 
+def _checkout_key(request):
+    return str(request.META.get("HTTP_IDEMPOTENCY_KEY", "")).strip()
+
+
+def _checkout_matches(order, request, shipping_method):
+    return all([
+        order.email == str(request.data["email"]).strip().lower(),
+        order.full_name == str(request.data["name"]).strip(),
+        order.phone == str(request.data["phone"]).strip(),
+        order.address_line1 == str(request.data["address"]).strip(),
+        order.address_line2 == str(request.data.get("address_line2", "")).strip(),
+        order.city == str(request.data["city"]).strip(),
+        order.state == str(request.data["state"]).strip(),
+        order.pincode == str(request.data["pincode"]).strip(),
+        order.shipping_method == shipping_method,
+    ])
+
+
 class CreateOrderAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if getattr(settings, "SVAASA_DEMO_MODE", False):
+            return self._create_demo_order(request)
+
+        return self._create_order(request, is_demo_order=False)
+
+    def _create_demo_order(self, request):
+        order = self._create_order(request, is_demo_order=True)
+        return order
+
+    def _create_order(self, request, *, is_demo_order):
         shipping_method, error = _validate_payload(request)
         if error:
             return Response(error, status=status.HTTP_400_BAD_REQUEST)
+
+        checkout_key = _checkout_key(request)
+        if len(checkout_key) > 128:
+            return Response({"detail": "Idempotency-Key is too long."}, status=status.HTTP_400_BAD_REQUEST)
 
         session = get_guest_session(request)
         cart_items = list(session.cart_items.select_related("variant__product").all())
         if not cart_items:
             return Response({"detail": "Your cart is empty."}, status=status.HTTP_400_BAD_REQUEST)
-
+        if not checkout_key:
+            return Response({"detail": "Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            # Merge locks the authenticated user before cart rows. Acquire the
+            # same lock here so checkout and merge cannot cycle on cart rows.
+            get_user_model().objects.select_for_update().get(pk=request.user.pk)
+            existing_order = Order.objects.select_for_update().filter(
+                user=request.user,
+                checkout_idempotency_key=checkout_key,
+            ).first()
+            if existing_order:
+                if not _checkout_matches(existing_order, request, shipping_method):
+                    return Response(
+                        {"detail": "This Idempotency-Key was already used with different checkout details."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                return Response(OrderSerializer(existing_order).data, status=status.HTTP_200_OK)
+
+            # Lock cart rows and variants in deterministic primary-key order. The
+            # checkout calculations below retain the cart's original order, while
+            # concurrent checkouts acquire shared variant locks consistently.
+            cart_item_ids = [cart_item.pk for cart_item in cart_items]
+            locked_cart_items = {
+                item.pk: item
+                for item in session.cart_items.select_related("variant__product")
+                .select_for_update()
+                .filter(pk__in=cart_item_ids)
+                .order_by("pk")
+            }
+            variant_ids = sorted(item.variant_id for item in locked_cart_items.values())
+            locked_variants = {
+                variant.pk: variant
+                for variant in ProductVariant.objects.select_related("product")
+                .select_for_update()
+                .filter(pk__in=variant_ids)
+                .order_by("pk")
+            }
+
             locked_items = []
             subtotal = Decimal("0.00")
-
             for cart_item in cart_items:
-                locked_cart_item = session.cart_items.select_related("variant__product").select_for_update().get(pk=cart_item.pk)
-                variant = ProductVariant.objects.select_related("product").select_for_update().get(pk=locked_cart_item.variant_id)
+                locked_cart_item = locked_cart_items.get(cart_item.pk)
+                if not locked_cart_item:
+                    return Response({"detail": "Your cart changed while checkout was starting."}, status=status.HTTP_409_CONFLICT)
+                variant = locked_variants[locked_cart_item.variant_id]
 
                 if not variant.is_active or not variant.product.is_active:
                     return Response({"detail": f"{variant.product.name} is no longer available."}, status=status.HTTP_409_CONFLICT)
@@ -70,6 +141,7 @@ class CreateOrderAPIView(APIView):
             order = Order.objects.create(
                 user=request.user,
                 session=session,
+                checkout_idempotency_key=checkout_key,
                 email=str(request.data["email"]).strip().lower(),
                 full_name=str(request.data["name"]).strip(),
                 phone=str(request.data["phone"]).strip(),
@@ -82,17 +154,24 @@ class CreateOrderAPIView(APIView):
                 shipping_amount=shipping_amount,
                 subtotal=subtotal,
                 total=subtotal + shipping_amount,
-                status="pending_payment",
+                status="placed" if is_demo_order else "pending_payment",
                 payment_status="pending",
-                stock_reserved=True,
+                # Demo orders are informational only: they must never create a
+                # reservation against the genuine inventory ledger.
+                stock_reserved=not is_demo_order,
+                is_demo_order=is_demo_order,
             )
 
             OrderStatusHistory.objects.create(
                 order=order,
                 previous_status="",
-                new_status="pending_payment",
+                new_status=order.status,
                 changed_by=request.user,
-                note="Order created and awaiting payment.",
+                note=(
+                    "Demonstration order created. No payment was collected."
+                    if is_demo_order
+                    else "Order created and awaiting payment."
+                ),
             )
 
             for cart_item, variant, line_total in locked_items:
@@ -114,18 +193,19 @@ class CreateOrderAPIView(APIView):
                     line_total=line_total,
                 )
 
-                before = variant.stock_quantity
-                variant.stock_quantity = before - cart_item.quantity
-                variant.save(update_fields=["stock_quantity"])
+                if not is_demo_order:
+                    before = variant.stock_quantity
+                    variant.stock_quantity = before - cart_item.quantity
+                    variant.save(update_fields=["stock_quantity"])
 
-                InventoryAdjustment.objects.create(
-                    variant=variant,
-                    quantity_before=before,
-                    quantity_change=-cart_item.quantity,
-                    quantity_after=variant.stock_quantity,
-                    reason="order_adjustment",
-                    note=f"Reserved stock for pending-payment order {order.order_number}",
-                )
+                    InventoryAdjustment.objects.create(
+                        variant=variant,
+                        quantity_before=before,
+                        quantity_change=-cart_item.quantity,
+                        quantity_after=variant.stock_quantity,
+                        reason="order_adjustment",
+                        note=f"Reserved stock for pending-payment order {order.order_number}",
+                    )
 
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 

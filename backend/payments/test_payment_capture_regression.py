@@ -86,6 +86,8 @@ class PaymentCaptureRegressionTests(TestCase):
                     "entity": {
                         "id": "pay_capture_regression",
                         "order_id": self.payment.gateway_order_id,
+                        "amount": 59900,
+                        "currency": "INR",
                     }
                 }
             },
@@ -98,6 +100,7 @@ class PaymentCaptureRegressionTests(TestCase):
                 data=body,
                 content_type="application/json",
                 HTTP_X_RAZORPAY_SIGNATURE=signature,
+                HTTP_X_RAZORPAY_EVENT_ID="evt-capture-regression",
             )
 
     def test_capture_webhook_marks_order_paid_and_is_idempotent(self):
@@ -134,6 +137,8 @@ class PaymentCaptureRegressionTests(TestCase):
         gateway.payment.fetch.return_value = {
             "order_id": self.payment.gateway_order_id,
             "status": "captured",
+            "amount": 59900,
+            "currency": "INR",
         }
         client_mock.return_value = gateway
         self.client.force_authenticate(self.user)

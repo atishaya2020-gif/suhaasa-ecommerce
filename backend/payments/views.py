@@ -1,19 +1,28 @@
 import hmac
 import hashlib
 import json
-from decimal import Decimal
+import uuid
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+import uuid
 
 import razorpay
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+import logging
+
 from orders.models import Order
 from orders.services import _transition_locked_order
-from .models import Payment
+from .models import Payment, WebhookEvent
+
+
+logger = logging.getLogger(__name__)
 
 
 def client():
@@ -26,6 +35,174 @@ def owned_order(request, order_number):
     if not request.user.is_authenticated:
         return None
     return Order.objects.filter(order_number=order_number, user=request.user).first()
+
+
+def amount_in_paise(amount):
+    return int((Decimal(amount) * 100).quantize(Decimal("1")))
+
+
+def gateway_payment_matches(payment, remote_payment):
+    if remote_payment.get("order_id") != payment.gateway_order_id:
+        return False
+    if str(remote_payment.get("status", "")).lower() != "captured":
+        return False
+    if remote_payment.get("currency") != payment.currency:
+        return False
+    try:
+        return int(remote_payment.get("amount")) == amount_in_paise(payment.amount)
+    except (TypeError, ValueError, InvalidOperation):
+        return False
+
+
+def payment_response(payment, order):
+    return {
+        "key_id": settings.RAZORPAY_KEY_ID,
+        "gateway_order_id": payment.gateway_order_id,
+        "amount": amount_in_paise(payment.amount),
+        "currency": payment.currency,
+        "order_number": order.order_number,
+        "name": order.full_name,
+        "email": order.email,
+        "phone": order.phone,
+    }
+
+
+WEBHOOK_LEASE_SECONDS = 120
+
+
+def _claim_webhook_event(event_id, event, *, now=None):
+    """Claim and return a generation token; None means duplicate."""
+    now = now or timezone.now()
+    lease_expires_at = now + timedelta(seconds=WEBHOOK_LEASE_SECONDS)
+    claim_token = uuid.uuid4().hex
+    with transaction.atomic():
+        webhook_event, created = WebhookEvent.objects.get_or_create(
+            event_id=event_id,
+            defaults={
+                "event": event,
+                "state": "processing",
+                "lease_expires_at": lease_expires_at,
+                "claim_token": claim_token,
+            },
+        )
+        if created:
+            return claim_token
+        webhook_event = WebhookEvent.objects.select_for_update().get(pk=webhook_event.pk)
+        if webhook_event.processed_at:
+            return False
+        if webhook_event.state == "processing" and webhook_event.lease_expires_at and webhook_event.lease_expires_at > now:
+            return None
+        webhook_event.state = "processing"
+        webhook_event.event = event
+        webhook_event.lease_expires_at = lease_expires_at
+        webhook_event.claim_token = claim_token
+        webhook_event.save(update_fields=["state", "event", "lease_expires_at", "claim_token", "updated_at"])
+        return claim_token
+
+
+def _fail_webhook_event(event_id, claim_token):
+    updated = WebhookEvent.objects.filter(
+        event_id=event_id, claim_token=claim_token, processed_at__isnull=True, state="processing"
+    ).update(state="failed", lease_expires_at=None, updated_at=timezone.now())
+    if updated:
+        logger.error("Webhook processing failed", extra={"event": "webhook_failed", "webhook_state": "failed"})
+    return updated
+
+
+def _complete_webhook_event(event_id, claim_token):
+    updated = WebhookEvent.objects.filter(
+        event_id=event_id, claim_token=claim_token, processed_at__isnull=True, state="processing"
+    ).update(
+        processed_at=timezone.now(), state="processed", lease_expires_at=None, updated_at=timezone.now()
+    )
+    if updated:
+        logger.info("Webhook processing completed", extra={"event": "webhook_processed", "webhook_state": "processed"})
+    return updated
+
+
+def reconciliation_response(detail="Payment order requires reconciliation."):
+    return Response(
+        {"detail": detail, "status": "reconciliation_required"},
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _paged_items(fetch_page):
+    items = []
+    skip = 0
+    while True:
+        response = fetch_page(skip)
+        if not isinstance(response, dict) or not isinstance(response.get("items", []), list):
+            raise ValueError("Invalid gateway collection response")
+        page = response["items"]
+        items.extend(page)
+        count = response.get("count")
+        if count is None:
+            return items
+        try:
+            total = int(count)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid gateway collection count")
+        if not page or len(items) >= total:
+            return items
+        skip += len(page)
+
+
+def remote_order_payments(gateway, remote_order_id):
+    return _paged_items(lambda skip: gateway.order.payments(remote_order_id, {"count": 100, "skip": skip}))
+
+
+def validate_remote_order(gateway, remote, order, expected_amount_paise):
+    if not isinstance(remote, dict):
+        return None, "Invalid gateway order response."
+    remote_id = str(remote.get("id", "")).strip()
+    notes = remote.get("notes") or {}
+    if not remote_id or remote.get("receipt") != order.order_number:
+        return None, "Gateway order receipt does not match the local order."
+    if notes.get("suhaasa_order_number") != order.order_number:
+        return None, "Gateway order association does not match the local order."
+    try:
+        remote_amount = int(remote.get("amount"))
+    except (TypeError, ValueError):
+        return None, "Gateway order amount is invalid."
+    if remote_amount != expected_amount_paise or remote.get("currency") != "INR":
+        return None, "Gateway order amount or currency does not match the local order."
+    remote_status = str(remote.get("status", "")).lower()
+    if remote_status not in {"created", "attempted"}:
+        return None, "Gateway order status requires reconciliation."
+    try:
+        payments = remote_order_payments(gateway, remote_id)
+    except Exception:
+        return None, "Gateway payment attempts could not be reconciled."
+    attempt_statuses = [str(item.get("status", "")).lower() for item in payments]
+    if any(item not in {"failed"} for item in attempt_statuses):
+        return None, "Gateway order has an associated payment attempt requiring reconciliation."
+    if remote_status == "attempted" and not payments:
+        return None, "Gateway order attempt history is incomplete."
+    return remote, None
+
+
+def find_remote_order(gateway, order):
+    items = _paged_items(lambda skip: gateway.order.all({"receipt": order.order_number, "count": 100, "skip": skip}))
+    matching_items = [item for item in items if isinstance(item, dict) and item.get("receipt") == order.order_number]
+    if len(matching_items) > 1:
+        return None, "Multiple gateway orders matched the local receipt."
+    if len(matching_items) == 1:
+        return validate_remote_order(gateway, matching_items[0], order, amount_in_paise(order.total))
+    if items:
+        return None, "Gateway order receipt does not match the local order."
+    return None, None
+
+
+def persist_remote_payment(remote, order):
+    return Payment.objects.create(
+        order=order,
+        gateway_order_id=remote["id"],
+        amount=order.total,
+        currency="INR",
+        status="created",
+        raw_response=dict(remote),
+    )
 
 
 class CreateRazorpayOrderAPIView(APIView):
@@ -53,6 +230,9 @@ class CreateRazorpayOrderAPIView(APIView):
             if not order:
                 return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
 
+            if order.is_demo_order:
+                return Response({"detail": "Demonstration orders do not support payment processing."}, status=status.HTTP_409_CONFLICT)
+
             if order.payment_status == "paid":
                 return Response({"detail": "Order is already paid."}, status=status.HTTP_409_CONFLICT)
 
@@ -62,42 +242,54 @@ class CreateRazorpayOrderAPIView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-            amount_paise = int((Decimal(order.total) * 100).quantize(Decimal("1")))
+            existing_payment = Payment.objects.filter(order=order).first()
+            if existing_payment:
+                if existing_payment.status == "captured":
+                    return reconciliation_response("Local payment state requires reconciliation before payment can continue.")
+                return Response(payment_response(existing_payment, order))
+
+            amount_paise = amount_in_paise(order.total)
 
             try:
-                remote = gateway.order.create({
-                    "amount": amount_paise,
-                    "currency": "INR",
-                    "receipt": order.order_number,
-                    "notes": {"suhaasa_order_number": order.order_number},
-                })
-            except Exception as exc:
-                return Response(
-                    {"detail": f"Unable to create payment order: {exc}"},
-                    status=status.HTTP_502_BAD_GATEWAY,
-                )
+                remote, recovery_error = find_remote_order(gateway, order)
+            except Exception:
+                logger.exception("Gateway order lookup failed", extra={"event": "payment_gateway_lookup_failed", "order_number": order.order_number})
+                remote, recovery_error = None, "Gateway order lookup failed."
+            if recovery_error:
+                return reconciliation_response(recovery_error)
 
-            payment, _ = Payment.objects.update_or_create(
-                order=order,
-                defaults={
-                    "gateway_order_id": remote["id"],
-                    "amount": order.total,
-                    "currency": "INR",
-                    "status": "created",
-                    "raw_response": dict(remote),
-                },
-            )
+            if remote is None:
+                try:
+                    remote = gateway.order.create({
+                        "amount": amount_paise,
+                        "currency": "INR",
+                        "receipt": order.order_number,
+                        "notes": {"suhaasa_order_number": order.order_number},
+                    })
+                except Exception:
+                    logger.exception("Gateway payment-order creation failed", extra={"event": "payment_order_create_failed", "order_number": order.order_number})
+                    try:
+                        remote, recovery_error = find_remote_order(gateway, order)
+                    except Exception:
+                        remote, recovery_error = None, "Gateway order could not be reconciled after an ambiguous failure."
+                    if recovery_error:
+                        return reconciliation_response(recovery_error)
+                    if remote is None:
+                        return Response(
+                            {"detail": "Unable to create payment order. Please retry shortly."},
+                            status=status.HTTP_502_BAD_GATEWAY,
+                        )
+                remote, validation_error = validate_remote_order(gateway, remote, order, amount_paise)
+                if validation_error:
+                    return reconciliation_response(validation_error)
 
-        return Response({
-            "key_id": settings.RAZORPAY_KEY_ID,
-            "gateway_order_id": payment.gateway_order_id,
-            "amount": amount_paise,
-            "currency": "INR",
-            "order_number": order.order_number,
-            "name": order.full_name,
-            "email": order.email,
-            "phone": order.phone,
-        })
+            try:
+                payment = persist_remote_payment(remote, order)
+            except Exception:
+                logger.exception("Local payment reconciliation failed", extra={"event": "payment_reconciliation_failed", "order_number": order.order_number})
+                return reconciliation_response("Payment order was found, but local reconciliation failed.")
+
+        return Response(payment_response(payment, order))
 
 
 class VerifyRazorpayPaymentAPIView(APIView):
@@ -112,6 +304,9 @@ class VerifyRazorpayPaymentAPIView(APIView):
         order = owned_order(request, order_number)
         if not order:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if order.is_demo_order:
+            return Response({"detail": "Demonstration orders do not support payment processing."}, status=status.HTTP_409_CONFLICT)
 
         payment = Payment.objects.filter(order=order, gateway_order_id=gateway_order_id).first()
         if not payment or not payment_id or not signature:
@@ -132,15 +327,13 @@ class VerifyRazorpayPaymentAPIView(APIView):
             })
             remote_payment = gateway.payment.fetch(payment_id)
 
-            if (
-                remote_payment.get("order_id") != payment.gateway_order_id
-                or remote_payment.get("status") != "captured"
-            ):
+            if not gateway_payment_matches(payment, remote_payment):
                 return Response(
                     {"detail": "Payment has not been captured."},
                     status=status.HTTP_409_CONFLICT,
                 )
         except Exception:
+            logger.exception("Payment verification failed", extra={"event": "payment_verification_failed", "order_number": order_number})
             return Response({"detail": "Payment verification failed."}, status=status.HTTP_400_BAD_REQUEST)
 
         with transaction.atomic():
@@ -211,6 +404,21 @@ class RazorpayWebhookAPIView(APIView):
             return Response({"detail": "Invalid webhook payload."}, status=status.HTTP_400_BAD_REQUEST)
 
         event = payload.get("event", "")
+        event_id = str(request.META.get("HTTP_X_RAZORPAY_EVENT_ID") or payload.get("event_id") or "").strip()
+        if not event_id or not isinstance(event, str) or not event:
+            return Response({"detail": "Webhook event identifier is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        claim_token = _claim_webhook_event(event_id, event)
+        if not claim_token:
+            return Response({"status": "duplicate"})
+
+        try:
+            return self._process_claimed_event(request, payload, event, event_id, claim_token)
+        except Exception:
+            _fail_webhook_event(event_id, claim_token)
+            raise
+
+    def _process_claimed_event(self, request, payload, event, event_id, claim_token):
 
         # Refund webhooks are handled independently from payment webhooks.
         # Razorpay documents refund.created, refund.processed and refund.failed.
@@ -220,11 +428,12 @@ class RazorpayWebhookAPIView(APIView):
 
             refund_entity = payload.get("payload", {}).get("refund", {}).get("entity", {})
             refund = apply_refund_webhook(event=event, refund_entity=refund_entity)
+            _complete_webhook_event(event_id, claim_token)
             return Response({"status": "ok" if refund else "ignored"})
 
         entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
-        gateway_payment_id = entity.get("id", "")
-        gateway_order_id = entity.get("order_id", "")
+        gateway_payment_id = str(entity.get("id", "")).strip()
+        gateway_order_id = str(entity.get("order_id", "")).strip()
 
         payment = (
             Payment.objects
@@ -234,18 +443,42 @@ class RazorpayWebhookAPIView(APIView):
         )
 
         if not payment:
+            # The event is validly authenticated but does not map to a local
+            # payment. It is intentionally ignored, so close this claim rather
+            # than leaving it processing until the lease expires.
+            _complete_webhook_event(event_id, claim_token)
             return Response({"status": "ignored"})
 
         reconciliation_required = False
 
         with transaction.atomic():
-            payment = Payment.objects.select_for_update().select_related("order").get(pk=payment.pk)
+            # Keep the shared Order → Payment lock order used by payment
+            # verification and order transitions. The initial payment lookup
+            # above is deliberately non-locking; the critical re-read starts
+            # with the order row.
             order = Order.objects.select_for_update().get(pk=payment.order_id)
-
-            if gateway_payment_id:
-                payment.gateway_payment_id = gateway_payment_id
+            payment = Payment.objects.select_for_update().get(pk=payment.pk)
 
             if event in {"payment.captured", "order.paid"}:
+                if not gateway_payment_id or gateway_order_id != payment.gateway_order_id:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Invalid payment identity."}, status=status.HTTP_400_BAD_REQUEST)
+                if entity.get("currency") != payment.currency:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Payment currency does not match the local payment."}, status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    amount_matches = int(entity.get("amount")) == amount_in_paise(payment.amount)
+                except (TypeError, ValueError, InvalidOperation):
+                    amount_matches = False
+                if not amount_matches:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Payment amount does not match the local payment."}, status=status.HTTP_400_BAD_REQUEST)
+
+                if payment.gateway_payment_id and payment.gateway_payment_id != gateway_payment_id:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Payment identity does not match the recorded payment."}, status=status.HTTP_400_BAD_REQUEST)
+                payment.gateway_payment_id = gateway_payment_id
+
                 if order.payment_status == "paid" and payment.status == "captured":
                     payment.raw_response = payload
                     payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])
@@ -280,7 +513,10 @@ class RazorpayWebhookAPIView(APIView):
                     payment.raw_response = payload
                     payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])
 
-                elif order.status == "cancelled":
+                elif order.status in {"cancelled", "expired"}:
+                    # A delayed failure is terminal bookkeeping only after a
+                    # reservation has already been released. Never attempt a
+                    # second order transition or inventory release.
                     payment.status = "failed"
                     payment.raw_response = payload
                     payment.save(update_fields=["gateway_payment_id", "status", "raw_response", "updated_at"])
@@ -301,6 +537,8 @@ class RazorpayWebhookAPIView(APIView):
             else:
                 payment.raw_response = payload
                 payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])
+
+        _complete_webhook_event(event_id, claim_token)
 
         if reconciliation_required:
             return Response(

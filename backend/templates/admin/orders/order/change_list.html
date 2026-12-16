@@ -1,0 +1,39 @@
+{% extends "admin/change_list.html" %}
+
+{% block content %}
+<div class="svaasa-workspace-head"><div><p class="svaasa-eyebrow">Commerce operations</p><h1>Orders</h1><p>Find, review and safely process customer orders.</p></div></div>
+{{ block.super }}
+{% endblock %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  .svaasa-demo-label{display:inline-flex;align-items:center;min-height:24px;padding:3px 7px;border:1px solid rgba(180,91,76,.5);border-radius:6px;background:rgba(180,91,76,.12);color:var(--s-red);font-size:10px;line-height:1.15;white-space:nowrap}
+  .svaasa-order-status,.svaasa-payment-status{display:inline-flex;align-items:center;min-height:24px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
+  .svaasa-order-status::before,.svaasa-payment-status::before{content:"";width:6px;height:6px;border-radius:50%;margin-right:6px;background:currentColor;opacity:.75}
+  .svaasa-order-status--pending_payment{background:var(--s-blush);color:var(--s-brown2)}
+  .svaasa-order-status--placed{background:#f3e3ca;color:#704b1e}
+  .svaasa-order-status--processing{background:#f3e3ca;color:#704b1e}
+  .svaasa-order-status--shipped{background:#dbe8d4;color:#35532d}
+  .svaasa-order-status--delivered{background:#dbe8d4;color:#35532d}
+  .svaasa-order-status--cancelled{background:#f5d6d1;color:#8f2e24}
+  .svaasa-payment-status--paid{background:#dbe8d4;color:#35532d}
+  .svaasa-payment-status--refunded{background:#dbe8d4;color:#35532d}
+  .svaasa-payment-status--pending,.svaasa-payment-status--failed{background:#f3e3ca;color:#704b1e}
+  .svaasa-order-actions{display:flex;gap:6px;flex-wrap:wrap;min-width:150px}
+  .svaasa-order-action{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 9px;border:1px solid var(--s-line);border-radius:7px;background:var(--s-card);color:var(--s-brown)!important;font-size:10px;font-weight:600;text-decoration:none;white-space:nowrap}
+  .svaasa-order-action:hover,.svaasa-order-action:focus-visible{background:var(--s-soft);color:var(--s-brown2)!important;text-decoration:none}
+  .svaasa-order-action--danger{border-color:rgba(180,91,76,.45);color:var(--s-red)!important}
+  .svaasa-order-action--danger:hover,.svaasa-order-action--danger:focus-visible{background:rgba(180,91,76,.12);color:var(--s-red)!important}
+  .svaasa-order-action:focus-visible{outline:2px solid var(--s-terra);outline-offset:2px}
+  .svaasa-no-order-action{color:var(--s-muted);font-size:10px;white-space:nowrap}
+  #result_list td:last-child{white-space:nowrap}
+  @media(max-width:760px){
+    #result_list{min-width:760px}
+    #changelist-form{overflow-x:auto}
+    .svaasa-order-actions{min-width:135px}
+    .svaasa-order-action{min-height:40px}
+  }
+  @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important}}
+</style>
+{% endblock %}

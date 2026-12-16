@@ -2,8 +2,9 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 
-from .models import Payment, Refund
+from .models import Payment, Refund, WebhookEvent
 from .refunds import create_refund_request, request_razorpay_refund, sync_razorpay_refund
+from .reconciliation import reconcile_payment
 
 
 @admin.register(Payment)
@@ -11,7 +12,19 @@ class PaymentAdmin(admin.ModelAdmin):
     list_display = ("order", "gateway_order_id", "gateway_payment_id", "status", "amount", "created_at")
     list_filter = ("status", "gateway")
     search_fields = ("order__order_number", "gateway_order_id", "gateway_payment_id")
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = ("created_at", "updated_at", "raw_response")
+    actions = ("reconcile_selected_payments",)
+
+    @admin.action(description="Reconcile selected payments with Razorpay")
+    def reconcile_selected_payments(self, request, queryset):
+        for payment in queryset:
+            try:
+                result = reconcile_payment(payment.pk)
+                state = result.get("state", "unknown")
+                level = messages.SUCCESS if state in {"captured", "failed", "authorized", "stale"} else messages.WARNING
+                self.message_user(request, f"{payment.order.order_number}: reconciliation result is {state}.", level)
+            except Exception as exc:
+                self.message_user(request, f"{payment.order.order_number}: reconciliation failed: {exc}", messages.ERROR)
 
 
 class RefundAdminForm(forms.ModelForm):
@@ -24,6 +37,8 @@ class RefundAdminForm(forms.ModelForm):
         if not self.instance.pk:
             order = cleaned.get("order")
             if order:
+                if order.is_demo_order:
+                    raise ValidationError("Demonstration orders cannot enter the refund workflow.")
                 if order.status != "cancelled" or order.payment_status != "paid":
                     raise ValidationError(
                         "Refund requests currently require a cancelled order with payment status Paid."
@@ -31,6 +46,14 @@ class RefundAdminForm(forms.ModelForm):
                 if order.refunds.filter(status__in={"pending", "processing", "processed"}).exists():
                     raise ValidationError("This order already has an active or completed refund.")
         return cleaned
+
+
+@admin.register(WebhookEvent)
+class WebhookEventAdmin(admin.ModelAdmin):
+    list_display = ("event_id", "event", "state", "created_at", "lease_expires_at", "processed_at")
+    list_filter = ("state", "event")
+    search_fields = ("event_id", "event")
+    readonly_fields = ("event_id", "event", "state", "created_at", "updated_at", "processed_at", "lease_expires_at")
 
 
 @admin.register(Refund)

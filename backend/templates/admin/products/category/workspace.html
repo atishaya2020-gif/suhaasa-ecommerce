@@ -1,0 +1,6 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="svaasa-workspace-head"><div><p class="svaasa-eyebrow">Catalog operations</p><h1>Categories</h1><p>Organize products into clear storefront collections.</p></div><a class="button" href="{% url 'admin:products_category_workspace_add' %}">Add category</a></div>
+<form class="svaasa-workspace-filters" method="get"><label>Search<input name="q" value="{{ query }}" placeholder="Search categories"></label><button class="button" type="submit">Search</button></form>
+<div class="svaasa-category-grid">{% for category in categories %}<article class="svaasa-category-card">{% if category.image_url %}<img src="{{ category.image_url }}" alt="">{% else %}<div class="svaasa-category-placeholder">{{ category.name|first|upper }}</div>{% endif %}<div><h2>{{ category.name }}</h2><p>{{ category.description|default:'No description yet.' }}</p><span>{{ category.products.count }} product{{ category.products.count|pluralize }}</span></div><a class="button button-small" href="{% url 'admin:products_category_workspace_edit' category.pk %}">Edit</a></article>{% empty %}<div class="svaasa-empty-state"><strong>No categories found</strong><span>Create a category to organize your products.</span></div>{% endfor %}</div>
+{% endblock %}

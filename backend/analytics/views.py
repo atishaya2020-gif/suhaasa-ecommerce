@@ -5,6 +5,7 @@ from django.db.models import Count, Sum, F
 from django.db.models.functions import TruncDate
 from django.http import JsonResponse
 from django.urls import reverse
+from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.views.decorators.http import require_POST, require_GET
 
@@ -23,6 +24,10 @@ def _clean(value, max_length):
 def _device(value):
     value = _clean(value, 20).lower()
     return value if value in {"mobile", "tablet", "desktop"} else "unknown"
+
+
+def csrf_token(request):
+    return JsonResponse({"csrfToken": get_token(request)})
 
 
 @require_POST
@@ -66,7 +71,10 @@ def dashboard_data(request):
 
     traffic = PageView.objects.filter(created_at__gte=since)
     orders = Order.objects.filter(created_at__gte=since)
-    paid_orders = orders.filter(payment_status="paid")
+    paid_orders = orders.filter(payment_status="paid", is_demo_order=False)
+    demo_orders = orders.filter(is_demo_order=True)
+    pending_orders = orders.filter(status="pending_payment")
+    processing_orders = orders.filter(status="processing")
 
     daily = list(
         traffic.annotate(day=TruncDate("created_at"))
@@ -100,7 +108,7 @@ def dashboard_data(request):
 
     recent_orders = list(
         orders.values(
-            "id", "order_number", "full_name", "total", "status", "payment_status", "created_at"
+            "id", "order_number", "full_name", "total", "status", "payment_status", "is_demo_order", "created_at"
         )[:8]
     )
     status_breakdown = list(
@@ -126,6 +134,9 @@ def dashboard_data(request):
         "commerce": {
             "orders": orders.count(),
             "paid_orders": paid_orders.count(),
+            "demo_orders": demo_orders.count(),
+            "pending_orders": pending_orders.count(),
+            "processing_orders": processing_orders.count(),
             "revenue": str(revenue),
             "customers": CustomerProfile.objects.filter(user__date_joined__gte=since).count(),
             "recent_orders": [

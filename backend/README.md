@@ -42,8 +42,10 @@ API:
 - http://127.0.0.1:8000/api/products/categories/
 - http://127.0.0.1:8000/admin/
 
-## PostgreSQL
+## PostgreSQL and production runtime
 
-The project is already structured so we can switch the local/prod database to PostgreSQL by setting `DB_ENGINE=postgresql` and the DB variables in `.env`.
+SQLite remains the local default. PostgreSQL is configured through `DB_ENGINE=postgresql` and the `DB_*` variables in `.env`; production validates the required database name, user, host, port, SSL mode, and connection timeout. The PostgreSQL driver and Gunicorn are pinned in `requirements.txt`.
+
+For production runtime details, including the Gunicorn command, liveness/readiness endpoints, `collectstatic`, and persistent media requirements, see `../docs/production-runtime.md`.
 
 Do not commit `.env`.

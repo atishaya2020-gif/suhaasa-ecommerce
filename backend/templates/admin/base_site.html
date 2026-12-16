@@ -21,6 +21,8 @@ a:link,a:visited{color:var(--s-brown)}a:hover,a:focus{color:var(--s-brown2)}
 #branding h1 a .brand-mark{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center}
 #branding h1 a .brand-mark svg{width:26px;height:26px;stroke:var(--s-brown);fill:none;stroke-width:1.45}
 #branding h1 span{display:block;font-family:Inter,ui-sans-serif,sans-serif;font-size:8px!important;letter-spacing:.2em;text-transform:uppercase;margin:4px 0 0;color:var(--s-muted)}
+#svaasa-sidebar-toggle{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border:1px solid var(--s-line);border-radius:8px;background:var(--s-card);color:var(--s-brown);cursor:pointer;font-size:17px;line-height:1}
+#svaasa-sidebar-toggle:hover,#svaasa-sidebar-toggle:focus-visible{background:var(--s-soft);outline:2px solid var(--s-terra);outline-offset:2px}
 
 #header-search{flex:1;display:flex;justify-content:center;max-width:560px;margin:0 auto}
 #header-search .search-box{width:100%;height:42px;border:1px solid var(--s-line);border-radius:13px;background:#fffdfa;display:flex;align-items:center;padding:0 14px;box-sizing:border-box;color:var(--s-muted)}
@@ -67,6 +69,12 @@ html[data-theme="dark"] .owner-notification-item.unread{background:rgba(71,55,45
 /* Sidebar */
 #nav-sidebar{background:#f5eee7!important;border-right:1px solid var(--s-line)!important;width:258px!important;padding:25px 16px!important;box-sizing:border-box}
 #nav-sidebar .toggle-nav-sidebar{display:none!important}
+body.svaasa-sidebar-collapsed #nav-sidebar{width:76px!important;padding-left:10px!important;padding-right:10px!important}
+body.svaasa-sidebar-collapsed .suhaasa-nav-section{font-size:0;height:8px;margin-left:0;margin-right:0}
+body.svaasa-sidebar-collapsed .suhaasa-nav a{justify-content:center;padding-left:8px;padding-right:8px}
+body.svaasa-sidebar-collapsed .suhaasa-nav a:not(.active){font-size:0}
+body.svaasa-sidebar-collapsed .suhaasa-nav a .icon{font-size:16px;margin:0}
+body.svaasa-sidebar-collapsed #main{margin-left:0}
 .suhaasa-nav{padding:0 1px}.suhaasa-nav-brand{display:none}
 .suhaasa-nav-section{margin:18px 9px 7px;font-size:9.5px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#6f5d50}
 .suhaasa-nav-section:first-of-type{margin-top:4px}
@@ -76,7 +84,7 @@ html[data-theme="dark"] .owner-notification-item.unread{background:rgba(71,55,45
 .suhaasa-nav .icon{width:18px;text-align:center;font-size:15px;line-height:1;color:var(--s-brown);opacity:.9}
 
 /* Page shell */
-#main{background:var(--s-cream)!important}#content{max-width:1600px;padding:26px 30px 58px;box-sizing:border-box}
+#main{background:var(--s-cream)!important}#content{max-width:1600px;padding:20px 24px 42px;box-sizing:border-box}
 .breadcrumbs{background:var(--s-brown2)!important;color:#fff!important;border:0!important;padding:10px 30px!important;font-size:11px;min-height:40px;box-sizing:border-box}
 .breadcrumbs a{color:#fff!important;text-decoration:none}.breadcrumbs a:hover{text-decoration:underline}
 #footer{background:transparent!important}
@@ -121,13 +129,25 @@ html:not([data-theme="dark"]) .form-row {
   border-bottom: 1px solid var(--s-line) !important;
 }
 
-input,textarea,select,.vTextField,.vLargeTextField{border:1px solid #d8c9bb;border-radius:9px;background:#fffdfa;color:var(--s-ink)}
+html,body{overflow-x:hidden}input,textarea,select,.vTextField,.vLargeTextField{border:1px solid #d8c9bb;border-radius:9px;background:#fffdfa;color:var(--s-ink)}
 input:focus,textarea:focus,select:focus{border-color:var(--s-brown);box-shadow:0 0 0 2px rgba(117,74,54,.1);outline:none}
 .button,input[type=submit],input[type=button],.submit-row input,a.button,.object-tools a{background:var(--s-brown)!important;border:1px solid var(--s-brown)!important;border-radius:9px!important;color:#fff!important}
 .button:hover,input[type=submit]:hover,input[type=button]:hover,.submit-row input:hover,a.button:hover,.object-tools a:hover{background:var(--s-brown2)!important}
 
-@media(max-width:1050px){#header{padding:0 16px}#branding{min-width:180px}#header-search{display:none}#nav-sidebar{width:220px!important}#content{padding:22px 18px 45px}.breadcrumbs{padding-left:18px!important;padding-right:18px!important}}
-@media(max-width:760px){#nav-sidebar{display:none}#header{padding:0 12px}#branding{min-width:0}#user-tools .owner-copy,#user-tools .owner-chevron{display:none}#content{padding:18px 12px 35px}}
+@media(max-width:1050px){#header{padding:0 16px}#branding{min-width:180px}#header-search{display:none}#nav-sidebar{width:220px!important}#content{padding:18px 18px 38px}.breadcrumbs{padding-left:18px!important;padding-right:18px!important}}
+@media(max-width:760px){#content-main{min-width:0;max-width:100%;overflow:hidden}#nav-sidebar{display:block;position:fixed;top:72px;bottom:0;left:0;z-index:20;width:280px!important;transform:translateX(-102%);transition:transform .2s ease;box-shadow:12px 0 28px rgba(40,25,15,.12)}body.svaasa-mobile-nav-open #nav-sidebar{transform:translateX(0)}body.svaasa-mobile-nav-open:after{content:"";position:fixed;inset:72px 0 0;background:rgba(31,22,17,.38);z-index:15}#header{padding:0 12px}#branding{min-width:0}#user-tools .owner-copy,#user-tools .owner-chevron,#user-tools .user-actions{display:none}#content{padding:18px 12px 35px}#svaasa-sidebar-toggle{flex:0 0 34px}}
+@media(prefers-reduced-motion:reduce){#nav-sidebar{transition:none!important}}
+/* Shared SaaS treatment for every standard Django admin workspace. */
+.svaasa-workspace-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin:0 0 16px;padding:20px 22px;background:var(--s-card);border:1px solid var(--s-line);border-radius:12px}.svaasa-workspace-filters{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin:0 0 16px;padding:14px;background:var(--s-card);border:1px solid var(--s-line);border-radius:10px}.svaasa-workspace-filters label{display:flex;flex-direction:column;gap:5px;font-size:10px;color:var(--s-muted);font-weight:600}.svaasa-workspace-filters input,.svaasa-workspace-filters select{min-height:38px;min-width:180px}.svaasa-workspace-table-wrap{overflow:auto;background:var(--s-card);border:1px solid var(--s-line);border-radius:12px}.svaasa-workspace-table{width:100%;min-width:900px;border-collapse:collapse}.svaasa-workspace-table th,.svaasa-workspace-table td{padding:13px 14px;border-bottom:1px solid var(--s-line);text-align:left;font-size:12px}.svaasa-workspace-table th{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--s-muted)}.svaasa-workspace-table tr:hover{background:var(--s-soft)}.svaasa-product-thumb{width:36px;height:36px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px}.svaasa-product-preview{width:52px;height:52px;object-fit:cover;border-radius:7px;border:1px solid var(--s-line)}.svaasa-check-filter{display:flex!important;flex-direction:row!important;align-items:center;gap:6px;min-height:38px}.svaasa-check-filter input{min-width:18px!important;width:18px!important;height:18px!important}.button-small{padding:7px 10px!important;font-size:10px!important}.svaasa-workspace-status{display:inline-flex;padding:5px 8px;border-radius:999px;font-size:10px}.svaasa-workspace-status.is-good{background:#dbe8d4;color:#35532d}.svaasa-workspace-status.is-muted{background:var(--s-soft);color:var(--s-muted)}.svaasa-empty-state{display:flex;flex-direction:column;gap:5px;padding:35px;text-align:center;color:var(--s-muted)}.svaasa-empty-state strong{color:var(--s-ink)}.svaasa-pagination{display:flex;justify-content:center;gap:16px;padding:15px;color:var(--s-muted);font-size:11px}.svaasa-pagination a{font-weight:700}.svaasa-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}.svaasa-field.wide{grid-column:1/-1}.svaasa-editor-form{max-width:1100px}.svaasa-editor-section{margin:0 0 16px;padding:20px;background:var(--s-card);border:1px solid var(--s-line);border-radius:12px}.svaasa-editor-section h2{margin:0 0 16px;font:500 19px Georgia,serif;color:var(--s-ink)}.svaasa-help{color:var(--s-muted);font-size:11px}.svaasa-inline-table{display:grid;gap:8px;overflow:auto}.svaasa-inline-row{display:grid;grid-template-columns:repeat(6,minmax(110px,1fr));gap:8px;padding:10px;background:var(--s-soft);border-radius:8px}.svaasa-inline-row label{font-size:10px;color:var(--s-muted)}.svaasa-inline-row input{width:100%;box-sizing:border-box}.svaasa-editor-actions{display:flex;gap:10px;align-items:center}.svaasa-category-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.svaasa-category-card{display:grid;grid-template-columns:58px 1fr auto;align-items:center;gap:12px;padding:14px;background:var(--s-card);border:1px solid var(--s-line);border-radius:12px}.svaasa-category-card img,.svaasa-category-placeholder{width:58px;height:58px;object-fit:cover;border-radius:9px}.svaasa-category-placeholder{display:grid;place-items:center;background:var(--s-soft);color:var(--s-brown);font:24px Georgia,serif}.svaasa-category-card h2{font-size:15px;margin:0;color:var(--s-ink)}.svaasa-category-card p{font-size:10px;color:var(--s-muted);margin:4px 0}.svaasa-category-card span{font-size:10px;color:var(--s-muted)}.svaasa-order-detail-head{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:14px;padding:20px;background:var(--s-card);border:1px solid var(--s-line);border-radius:12px}.svaasa-order-detail-head h1{margin:3px 0;font:500 28px Georgia,serif;color:var(--s-ink)}.svaasa-order-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}.svaasa-order-summary div{padding:14px;background:var(--s-card);border:1px solid var(--s-line);border-radius:10px}.svaasa-order-summary span{display:block;font-size:10px;color:var(--s-muted);text-transform:uppercase}.svaasa-order-summary strong{display:block;margin-top:5px;color:var(--s-ink)}.svaasa-demo-notice{display:flex;gap:12px;align-items:center;padding:12px 15px;margin-bottom:14px;background:rgba(180,91,76,.12);border:1px solid rgba(180,91,76,.35);border-radius:9px;color:var(--s-red);font-size:11px}.svaasa-demo-notice span{color:var(--s-muted)}.svaasa-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.svaasa-detail-grid .svaasa-editor-section{margin:0}.svaasa-detail-grid .svaasa-editor-section:nth-child(2){grid-column:1/-1}.svaasa-timeline{margin:0;padding-left:20px}.svaasa-timeline li{padding:0 0 14px 5px;color:var(--s-ink)}.svaasa-timeline span{display:block;font-size:10px;color:var(--s-muted);margin-top:3px}.svaasa-timeline p{font-size:11px;color:var(--s-muted)}.button.danger{background:var(--s-red)!important;border-color:var(--s-red)!important}.svaasa-workspace-head h1{margin:3px 0 5px;font:500 28px Georgia,serif;color:var(--s-ink)}.svaasa-native-heading{font:600 12px system-ui,sans-serif;color:var(--s-ink);margin:8px 0 2px}.svaasa-workspace-head p{margin:0;color:var(--s-muted);font-size:12px;line-height:1.5}.svaasa-eyebrow{font-size:10px!important;letter-spacing:.12em;text-transform:uppercase;color:var(--s-terra)!important;font-weight:700}.svaasa-form-card{max-width:760px;background:var(--s-card);border:1px solid var(--s-line);border-radius:12px;padding:20px;box-shadow:0 4px 18px rgba(61,51,45,.03)}.svaasa-field{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}.svaasa-field label{font-size:12px;font-weight:600;color:var(--s-ink)}.svaasa-field label span,.svaasa-field small{font-size:10px;color:var(--s-muted);font-weight:400}.svaasa-field input,.svaasa-field select,.svaasa-field textarea{box-sizing:border-box;width:100%;min-height:42px}.svaasa-field small{line-height:1.45}
+#content-main{max-width:100%;min-width:0}.object-tools{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}.object-tools a{padding:9px 13px!important;font-size:11px!important}
+#changelist,.change-form,.delete-confirm{background:var(--s-card);border:1px solid var(--s-line);border-radius:12px;box-shadow:0 4px 18px rgba(61,51,45,.03);overflow:hidden}
+#changelist .changelist-form-container{min-width:0}#changelist-filter{background:var(--s-soft)!important;border-left:1px solid var(--s-line)!important;padding:16px!important}#changelist-filter h2{color:var(--s-ink)!important;font-size:12px}#changelist-filter li{margin:7px 0}
+#changelist-search{display:flex;gap:8px;align-items:center;padding:14px 16px!important;background:var(--s-soft);border-bottom:1px solid var(--s-line)}#changelist-search input[type=submit]{min-height:36px}#toolbar{background:transparent!important;border:0!important}
+#result_list{width:100%;border-collapse:collapse}#result_list th,#result_list td{padding:12px 13px!important;border-bottom:1px solid var(--s-line)!important;vertical-align:middle}#result_list thead th{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--s-muted)!important}#result_list tbody tr:hover{background:var(--s-soft)!important}
+.form-row{padding:12px 16px!important}.aligned label{color:var(--s-muted)!important;font-size:11px!important}.help{color:var(--s-muted)!important;font-size:10px!important}.submit-row{padding:13px 16px!important;display:flex;gap:8px;flex-wrap:wrap}.submit-row input{min-height:38px;padding:0 14px!important}.deletelink{margin-left:auto!important;background:transparent!important;color:var(--s-red)!important;border-color:rgba(180,91,76,.45)!important}
+.paginator{padding:13px 16px!important;background:var(--s-soft)!important;border-top:1px solid var(--s-line)}.action-counter{color:var(--s-muted)!important;font-size:10px}
+@media(max-width:760px){#changelist{overflow-x:auto}#changelist .results{min-width:720px}.change-form{overflow:hidden}.aligned .form-row{display:block}.aligned label{display:block;width:auto!important;padding:0 0 6px!important}.form-row input,.form-row textarea,.form-row select{max-width:100%;box-sizing:border-box}.submit-row{position:sticky;bottom:0;z-index:5}.submit-row input{min-height:44px}.object-tools a{min-height:42px;box-sizing:border-box;display:inline-flex;align-items:center}.svaasa-workspace-head{display:block;padding:16px}.svaasa-workspace-head .button{display:inline-flex;margin-top:12px}.svaasa-form-grid{grid-template-columns:1fr}.svaasa-inline-row{grid-template-columns:repeat(2,minmax(150px,1fr));min-width:340px}.svaasa-order-summary{grid-template-columns:1fr}.svaasa-order-detail-head{display:block}.svaasa-order-detail-head>a{display:inline-block;margin-top:10px}.svaasa-demo-notice{align-items:flex-start;flex-direction:column}.svaasa-workspace-filters{align-items:stretch}.svaasa-workspace-filters label,.svaasa-workspace-filters input,.svaasa-workspace-filters select,.svaasa-workspace-filters button{width:100%;box-sizing:border-box}.svaasa-category-grid{grid-template-columns:1fr}.svaasa-detail-grid{grid-template-columns:1fr}.svaasa-detail-grid .svaasa-editor-section:nth-child(2){grid-column:auto}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}}
 
 /* Dusk theme, still SVAASA */
 html[data-theme="dark"]{--s-ink:#f1e6dc;--s-muted:#bcaea2;--s-cream:#29221d;--s-card:#302721;--s-soft:#3a2e26;--s-soft2:#45362c;--s-line:#514136;--s-brown:#d6b294;--s-brown2:#efd2b8}
@@ -176,7 +196,7 @@ html[data-theme="dark"] .chart-area { background:repeating-linear-gradient(to bo
 <div id="branding">
   <h1 id="site-name"><a href="{% url 'admin:index' %}"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 27V14M16 16C12 10 7 9 6 4c5 0 9 2 10 8M16 16c4-6 9-7 10-12-5 0-9 2-10 8M16 21c-4-4-8-4-10-1 3 3 7 4 10 1M16 21c4-4 8-4 10-1-3 3-7 4-10 1"/></svg></span><span>SVAASA <span>Store Admin</span></span></a></h1>
 </div>
-<div id="header-search"><div class="search-box"><span class="search-icon">⌕</span><input type="text" placeholder="Search orders, products, customers…" aria-label="Search admin" onkeydown="if(event.key==='Enter'){const q=this.value.trim();if(q) window.location.href='/admin/?q='+encodeURIComponent(q)}"></div></div>
+<button type="button" id="svaasa-sidebar-toggle" aria-label="Collapse navigation" aria-expanded="true" title="Collapse navigation">☰</button><div id="header-search"><div class="search-box"><span class="search-icon">⌕</span><input type="text" placeholder="Search orders, products, customers…" aria-label="Search admin" onkeydown="if(event.key==='Enter'){const q=this.value.trim();if(q) window.location.href='/admin/?q='+encodeURIComponent(q)}"></div></div>
 {% endblock %}
 
 {% block userlinks %}
@@ -195,29 +215,31 @@ html[data-theme="dark"] .chart-area { background:repeating-linear-gradient(to bo
   <form id="owner-notification-csrf" style="display:none">{% csrf_token %}</form>
 </div>
 <span class="owner-profile"><span class="owner-avatar">{{ user.first_name|default:user.username|first|upper }}</span><span class="owner-copy"><strong>{{ user.first_name|default:user.username|upper }}</strong><small>Store Owner</small></span><span class="owner-chevron">⌄</span></span>
-<span class="user-actions"><a href="{% url 'admin:password_change' %}">Change password</a> / <a href="{% url 'admin:logout' %}">Log out</a></span>
+<span class="user-actions"><a href="{% url 'admin:password_change' %}">Change password</a> / <form method="post" action="{% url 'admin:logout' %}" style="display:inline"><button type="submit" class="link-button">Log out</button>{% csrf_token %}</form></span>
 {% endblock %}
 
 {% block nav-sidebar %}
 <nav id="nav-sidebar" aria-label="SVAASA admin navigation">
   <div class="suhaasa-nav">
     <div class="suhaasa-nav-section">Overview</div>
-    <a href="{% url 'admin:index' %}" class="active"><span class="icon">⌂</span>Dashboard</a>
-    <a href="{% url 'admin:analytics_pageview_changelist' %}"><span class="icon">⌁</span>Analytics</a>
+    <a href="{% url 'admin:index' %}" class="{% if request.path == '/admin/' %}active{% endif %}" title="Overview"><span class="icon">⌂</span><span class="nav-label">Overview</span></a>
+    <a href="{% url 'admin:analytics_pageview_changelist' %}" class="{% if '/admin/analytics/' in request.path %}active{% endif %}" title="Analytics"><span class="icon">⌁</span><span class="nav-label">Analytics</span></a>
     <div class="suhaasa-nav-section">Catalog</div>
-    <a href="{% url 'admin:products_product_changelist' %}"><span class="icon">♧</span>Products</a>
-    <a href="{% url 'admin:products_category_changelist' %}"><span class="icon">⊞</span>Categories</a>
-    <a href="{% url 'admin:products_productvariant_changelist' %}"><span class="icon">◇</span>Variants</a>
-    <a href="{% url 'admin:products_inventoryadjustment_changelist' %}"><span class="icon">▱</span>Inventory</a>
-    <div class="suhaasa-nav-section">Orders</div>
-    <a href="{% url 'admin:orders_order_changelist' %}"><span class="icon">▤</span>Orders</a>
-    <a href="{% url 'admin:payments_payment_changelist' %}"><span class="icon">◫</span>Payments</a>
+    <a href="{% url 'admin:products_product_workspace' %}" class="{% if '/admin/products/product/' in request.path %}active{% endif %}" title="Products"><span class="icon">♧</span><span class="nav-label">Products</span></a>
+    <a href="{% url 'admin:products_category_workspace' %}" class="{% if '/admin/products/category/' in request.path %}active{% endif %}" title="Categories"><span class="icon">⊞</span><span class="nav-label">Categories</span></a>
+    <a href="{% url 'admin:products_productvariant_changelist' %}" class="{% if '/admin/products/productvariant/' in request.path %}active{% endif %}" title="Variants"><span class="icon">◇</span><span class="nav-label">Variants</span></a>
+    <a href="{% url 'admin:products_inventory_workspace' %}" class="{% if '/admin/products/inventoryadjustment/' in request.path %}active{% endif %}" title="Inventory"><span class="icon">▱</span><span class="nav-label">Inventory</span></a>
+    <div class="suhaasa-nav-section">Commerce</div>
+    <a href="{% url 'admin:orders_order_workspace' %}" class="{% if '/admin/orders/order/' in request.path %}active{% endif %}" title="Orders"><span class="icon">▤</span><span class="nav-label">Orders</span></a>
+    <a href="{% url 'admin:payments_payment_changelist' %}" class="{% if '/admin/payments/payment/' in request.path %}active{% endif %}" title="Payments"><span class="icon">◫</span><span class="nav-label">Payments</span></a>
+     <a href="{% url 'admin:payments_refund_changelist' %}" class="{% if '/admin/payments/refund/' in request.path %}active{% endif %}" title="Refunds"><span class="icon">↩</span><span class="nav-label">Refunds</span></a>
     <div class="suhaasa-nav-section">Customers</div>
-    <a href="{% url 'admin:auth_user_changelist' %}"><span class="icon">♙</span>Customers</a>
+    <a href="{% url 'admin:auth_user_changelist' %}" class="{% if '/admin/auth/user/' in request.path %}active{% endif %}" title="Customers"><span class="icon">♙</span><span class="nav-label">Customers</span></a>
     <div class="suhaasa-nav-section">Content</div>
-    <a href="{% url 'admin:products_productimage_changelist' %}"><span class="icon">▧</span>Product images</a>
+    <a href="{% url 'admin:products_productimage_changelist' %}" class="{% if '/admin/products/productimage/' in request.path %}active{% endif %}" title="Media library"><span class="icon">▧</span><span class="nav-label">Media library</span></a>
+     <a href="{% url 'admin:notifications_notification_changelist' %}" class="{% if '/admin/notifications/' in request.path %}active{% endif %}" title="Notifications"><span class="icon">•</span><span class="nav-label">Notifications</span></a>
     <div class="suhaasa-nav-section">System</div>
-    <a href="{% url 'admin:auth_user_changelist' %}"><span class="icon">⚙</span>Settings & users</a>
+    <a href="{% url 'admin:auth_user_changelist' %}" class="{% if '/admin/auth/' in request.path %}active{% endif %}" title="Users and permissions"><span class="icon">⚙</span><span class="nav-label">Users and permissions</span></a>
   </div>
 </nav>
 {% endblock %}
@@ -242,6 +264,32 @@ html[data-theme="dark"] .chart-area { background:repeating-linear-gradient(to bo
   function init(){
     if (window.__svaasa_notif_inited) return;
     window.__svaasa_notif_inited = true;
+    const sidebarToggle = document.getElementById('svaasa-sidebar-toggle');
+    const sidebarCollapsed = localStorage.getItem('svaasa_admin_sidebar') === 'collapsed';
+    const setSidebar = (collapsed) => {
+      document.body.classList.toggle('svaasa-sidebar-collapsed', collapsed);
+      sidebarToggle?.setAttribute('aria-expanded', String(!collapsed));
+      sidebarToggle?.setAttribute('aria-label', collapsed ? 'Expand navigation' : 'Collapse navigation');
+      sidebarToggle?.setAttribute('title', collapsed ? 'Expand navigation' : 'Collapse navigation');
+      localStorage.setItem('svaasa_admin_sidebar', collapsed ? 'collapsed' : 'expanded');
+    };
+    setSidebar(sidebarCollapsed);
+    sidebarToggle?.addEventListener('click', () => {
+      if (window.matchMedia('(max-width: 760px)').matches) {
+        document.body.classList.toggle('svaasa-mobile-nav-open');
+        sidebarToggle.setAttribute('aria-expanded', String(document.body.classList.contains('svaasa-mobile-nav-open')));
+        return;
+      }
+      setSidebar(!document.body.classList.contains('svaasa-sidebar-collapsed'));
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') document.body.classList.remove('svaasa-mobile-nav-open');
+    });
+    document.addEventListener('click', (event) => {
+      if (document.body.classList.contains('svaasa-mobile-nav-open') && event.target === document.body) {
+        document.body.classList.remove('svaasa-mobile-nav-open');
+      }
+    });
 
     const themeToggle = document.getElementById('owner-theme-toggle');
     if(themeToggle) {

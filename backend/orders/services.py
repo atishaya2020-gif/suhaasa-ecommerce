@@ -1,6 +1,13 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
+from datetime import timedelta
+import logging
+
+
+logger = logging.getLogger(__name__)
 
 from notifications.services import create_notification
 from products.models import InventoryAdjustment, ProductVariant
@@ -9,7 +16,7 @@ from .models import Order, OrderStatusHistory
 
 
 ALLOWED_STATUS_TRANSITIONS = {
-    "pending_payment": {"placed", "cancelled"},
+    "pending_payment": {"placed", "cancelled", "expired"},
     "placed": {"processing", "cancelled"},
     "processing": {"shipped", "cancelled"},
     "shipped": {"delivered"},
@@ -47,6 +54,9 @@ def _notify_staff_of_status_change(order, history):
 
 
 def _restore_cancelled_order_inventory(order):
+    if order.is_demo_order:
+        return 0
+
     restored = 0
 
     for item in order.items.select_related("variant").all():
@@ -89,7 +99,7 @@ def _transition_locked_order(order, new_status, *, changed_by=None, note=""):
             f"Invalid order status transition: {previous_status} → {new_status}."
         )
 
-    if new_status == "cancelled":
+    if new_status in {"cancelled", "expired"}:
         if previous_status == "pending_payment":
             release_reserved_inventory(order)
             if order.payment_status == "pending":
@@ -100,7 +110,7 @@ def _transition_locked_order(order, new_status, *, changed_by=None, note=""):
     order.status = new_status
     update_fields = ["status", "updated_at"]
 
-    if new_status == "cancelled" and previous_status == "pending_payment":
+    if new_status in {"cancelled", "expired"} and previous_status == "pending_payment":
         update_fields.append("payment_status")
 
     order.save(update_fields=update_fields)
@@ -129,8 +139,70 @@ def transition_order_status(order, new_status, *, changed_by=None, note=""):
     return updated
 
 
+def expire_pending_payment_orders(*, now=None, limit=None):
+    """Expire stale unpaid reservations and report uncertain payments separately."""
+    if limit is not None and limit < 0:
+        raise ValueError("limit must be zero or greater")
+
+    now = now or timezone.now()
+    expiry = timedelta(seconds=getattr(settings, "PENDING_PAYMENT_RESERVATION_SECONDS", 1800))
+    queryset = Order.objects.filter(
+        status="pending_payment",
+        payment_status="pending",
+        stock_reserved=True,
+        is_demo_order=False,
+        created_at__lte=now - expiry,
+    ).order_by("created_at")
+    if limit is not None:
+        queryset = queryset[:limit]
+
+    results = {"processed": 0, "skipped": 0, "uncertain": 0, "failed": 0}
+    for candidate in queryset:
+        try:
+            with transaction.atomic():
+                order = Order.objects.select_for_update().get(pk=candidate.pk)
+                if order.status != "pending_payment" or order.payment_status != "pending" or not order.stock_reserved:
+                    results["skipped"] += 1
+                    continue
+                # Match payment verification/webhook ordering: Order → Payment.
+                # Lock the related payment after the order so expiry cannot make
+                # its eligibility decision against a concurrently changing payment.
+                from payments.models import Payment
+                payment = Payment.objects.select_for_update().filter(order=order).first()
+                if payment and payment.status not in {"failed"}:
+                    # A created, authorized, or captured gateway payment can
+                    # represent money already received. Keep the reservation
+                    # intact and surface it for payment reconciliation rather
+                    # than expiring it solely because the local timeout elapsed.
+                    results["uncertain"] += 1
+                    logger.warning(
+                        "Pending-payment order requires reconciliation before expiry",
+                        extra={
+                            "event": "pending_payment_uncertain",
+                            "order_number": order.order_number,
+                            "payment_status": payment.status,
+                        },
+                    )
+                    continue
+                _transition_locked_order(
+                    order,
+                    "expired",
+                    note="Pending-payment reservation expired and inventory was released.",
+                )
+                results["processed"] += 1
+        except Exception:
+            # The atomic block has rolled back before the next candidate is
+            # attempted. Do not reuse a broken transaction or count a failure.
+            results["failed"] += 1
+            logger.exception(
+                "Failed to expire pending-payment order",
+                extra={"event": "pending_payment_expiry_failed", "count": 1},
+            )
+    return results
+
+
 def release_reserved_inventory(order):
-    if not order.stock_reserved:
+    if order.is_demo_order or not order.stock_reserved:
         return 0
 
     released = 0

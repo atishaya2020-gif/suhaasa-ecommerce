@@ -161,3 +161,126 @@ class InventoryLifecycleTests(APITestCase):
 
         new_form = ProductVariantAdminForm()
         self.assertFalse(new_form.fields["stock_quantity"].disabled)
+
+
+class ProductCatalogueAPITests(APITestCase):
+    def setUp(self):
+        self.category = Category.objects.create(name="Catalogue", slug="catalogue")
+        self.other_category = Category.objects.create(name="Other", slug="other")
+        self.product = Product.objects.create(
+            sku="CAT-001",
+            name="Catalogue Product",
+            slug="catalogue-product",
+            category=self.category,
+            description="A searchable catalogue product",
+            fabric="Cotton",
+            price="250.00",
+            is_active=True,
+        )
+        self.variant = ProductVariant.objects.create(
+            product=self.product,
+            name="Medium",
+            sku="CAT-001-M",
+            stock_quantity=4,
+            is_active=True,
+        )
+        self.inactive_variant = ProductVariant.objects.create(
+            product=self.product,
+            name="Retired",
+            sku="CAT-001-R",
+            stock_quantity=7,
+            is_active=False,
+        )
+        Product.objects.create(
+            sku="CAT-002",
+            name="Inactive Catalogue Product",
+            slug="inactive-catalogue-product",
+            category=self.category,
+            description="Should not be publicly listed",
+            price="300.00",
+            is_active=False,
+        )
+        Product.objects.create(
+            sku="CAT-003",
+            name="Other Category Product",
+            slug="other-category-product",
+            category=self.other_category,
+            description="A product in another category",
+            price="400.00",
+            is_active=True,
+        )
+
+    def test_product_listing_returns_active_products(self):
+        response = self.client.get("/api/products/")
+
+        self.assertEqual(response.status_code, 200)
+        names = {product["name"] for product in response.data}
+        self.assertIn("Catalogue Product", names)
+        self.assertIn("Other Category Product", names)
+        self.assertNotIn("Inactive Catalogue Product", names)
+
+    def test_product_listing_contains_expected_fields(self):
+        response = self.client.get("/api/products/")
+
+        self.assertEqual(response.status_code, 200)
+        product = next(item for item in response.data if item["id"] == self.product.id)
+        self.assertEqual(
+            set(product),
+            {
+                "id", "sku", "name", "slug", "category", "price", "compare_at_price",
+                "fabric", "color", "rating", "review_count", "tag", "primary_image",
+                "is_featured", "is_new", "is_bestseller", "description", "dimensions",
+                "care", "highlights", "stock", "sizes",
+            },
+        )
+        self.assertEqual(product["stock"], 4)
+        self.assertEqual(product["sizes"], ["Medium"])
+
+    def test_product_detail_lookup_by_slug_includes_active_variant_stock(self):
+        response = self.client.get(f"/api/products/{self.product.slug}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["slug"], self.product.slug)
+        self.assertEqual(response.data["variants"], [
+            {
+                "id": self.variant.id,
+                "name": "Medium",
+                "sku": "CAT-001-M",
+                "stock_quantity": 4,
+                "low_stock_threshold": 5,
+                "in_stock": True,
+                "stock_status": "low_stock",
+                "is_low_stock": True,
+                "is_out_of_stock": False,
+                "is_active": True,
+            },
+            {
+                "id": self.inactive_variant.id,
+                "name": "Retired",
+                "sku": "CAT-001-R",
+                "stock_quantity": 7,
+                "low_stock_threshold": 5,
+                "in_stock": False,
+                "stock_status": "in_stock",
+                "is_low_stock": False,
+                "is_out_of_stock": False,
+                "is_active": False,
+            },
+        ])
+
+    def test_unknown_product_slug_returns_404(self):
+        response = self.client.get("/api/products/does-not-exist/")
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_category_filter_returns_only_matching_active_products(self):
+        response = self.client.get("/api/products/?category=catalogue")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.data], [self.product.id])
+
+    def test_search_returns_matching_products(self):
+        response = self.client.get("/api/products/?search=searchable")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.data], [self.product.id])
