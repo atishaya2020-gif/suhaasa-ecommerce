@@ -226,11 +226,13 @@ test.describe('customer storefront journey', () => {
     page.on('request', request => {
       if (request.url().endsWith('/api/orders/create/')) createRequests.push(request);
     });
-    const payButton = page.getByRole('button', { name: /Pay securely/ });
+    const payButton = page.getByRole('button', { name: /Pay securely|Place demonstration order/ });
     await payButton.click();
-    await expect(page.getByText('Order confirmed')).toBeVisible();
+    await expect(page.getByText(process.env.PLAYWRIGHT_DEMO_MODE === 'False' ? 'Order confirmed' : 'Demonstration order created')).toBeVisible();
     expect(createRequests).toHaveLength(1);
-    expect(await page.evaluate(() => window.__RAZORPAY_OPENED__)).toBe(true);
+    if (process.env.PLAYWRIGHT_DEMO_MODE === 'False') {
+      expect(await page.evaluate(() => window.__RAZORPAY_OPENED__)).toBe(true);
+    }
   });
 
   for (const outcome of ['failed', 'dismissed']) {
@@ -244,9 +246,9 @@ test.describe('customer storefront journey', () => {
       await registerThroughUi(page, outcomeUser);
       await page.getByRole('button', { name: 'Open cart' }).click();
       await fillCheckout(page, outcomeUser);
-      await page.getByRole('button', { name: /Pay securely/ }).click();
+      await page.getByRole('button', { name: /Pay securely|Place demonstration order/ }).click();
       await expect(page.getByText(outcome === 'failed' ? 'Mock payment failed.' : 'Payment was cancelled.')).toBeVisible();
-      await expect(page.getByRole('button', { name: /Pay securely/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Pay securely|Place demonstration order/ })).toBeVisible();
     });
   }
 });

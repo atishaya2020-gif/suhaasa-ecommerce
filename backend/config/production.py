@@ -23,6 +23,18 @@ def resolve_deployment_environment(value):
     return environment
 
 
+def parse_positive_float(value, *, name, default=None, maximum=60.0):
+    if value in (None, "") and default is not None:
+        return float(default)
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite positive number.") from exc
+    if parsed <= 0 or parsed != parsed or parsed == float("inf") or parsed > maximum:
+        raise ValueError(f"{name} must be a finite positive number no greater than {maximum}.")
+    return parsed
+
+
 def parse_positive_int(value, *, name, default=None):
     if value in (None, "") and default is not None:
         return default
@@ -32,6 +44,18 @@ def parse_positive_int(value, *, name, default=None):
         raise ValueError(f"{name} must be a positive integer.") from exc
     if parsed <= 0:
         raise ValueError(f"{name} must be a positive integer.")
+    return parsed
+
+
+def parse_non_negative_int(value, *, name, default=None):
+    if value in (None, "") and default is not None:
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a non-negative integer.") from exc
+    if parsed < 0:
+        raise ValueError(f"{name} must be a non-negative integer.")
     return parsed
 
 
@@ -64,8 +88,9 @@ def validate_production_environment(*, secret_key, debug, allowed_hosts,
                                     db_user="", db_password="", db_host="",
                                     db_port="5432", db_sslmode="require",
                                     db_connect_timeout=10):
-    if not str(secret_key or "").strip() or secret_key == DEVELOPMENT_SECRET:
-        raise ValueError("DJANGO_SECRET_KEY must be explicitly configured in production.")
+    secret = str(secret_key or "").strip()
+    if not secret or secret == DEVELOPMENT_SECRET or secret.startswith("django-insecure-") or len(secret) < 50 or len(set(secret)) < 5:
+        raise ValueError("DJANGO_SECRET_KEY must be at least 50 characters long, contain at least 5 unique characters, and not be a default or insecure placeholder.")
     if debug:
         raise ValueError("DJANGO_DEBUG must be false in production.")
     hosts = [host.strip() for host in str(allowed_hosts or "").split(",") if host.strip()]

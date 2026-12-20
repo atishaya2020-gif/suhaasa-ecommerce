@@ -1,5 +1,5 @@
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from products.models import Category, Product, ProductVariant
@@ -7,6 +7,7 @@ from products.models import Category, Product, ProductVariant
 from .models import Notification
 
 
+@override_settings(SVAASA_ADMIN_OWNER_USERNAME="owner")
 class NotificationAPITests(TestCase):
     def setUp(self):
         User = get_user_model()

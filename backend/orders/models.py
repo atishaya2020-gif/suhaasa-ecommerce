@@ -47,6 +47,7 @@ class Order(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     checkout_idempotency_key = models.CharField(max_length=128, blank=True, default="", db_index=True)
     is_demo_order = models.BooleanField(default=False, db_index=True)
+    checkout_cart_fingerprint = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         ordering = ["-created_at"]

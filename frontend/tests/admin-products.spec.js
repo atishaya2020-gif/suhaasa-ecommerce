@@ -6,7 +6,7 @@ async function ownerPage(page) {
   await page.getByLabel('Username').fill(ADMIN_USERNAME);
   await page.getByLabel('Password').fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: /Enter administration/i }).click();
-  await expect(page.getByRole('heading', { name: /Good morning/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible();
   await page.goto('/admin-app/products');
   await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible();
 }

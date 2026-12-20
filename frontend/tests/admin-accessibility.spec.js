@@ -6,7 +6,7 @@ test.describe('custom admin access and keyboard behavior', () => {
     await loginStaff(page);
     await expect(page).toHaveURL(/\/admin\/?$/);
     await expect(page.locator('#content')).toBeVisible();
-    await page.goto('http://127.0.0.1:8001/admin/orders/order/');
+    await page.goto(`${(process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api').replace(/\/api\/?$/, '')}/admin/orders/order/`);
     await expect(page).not.toHaveURL(/\/admin\/login/);
     await expect(page.getByRole('heading', { name: 'Select order to change', exact: true })).toBeVisible();
     const firstOrder = page.locator('tbody tr').first();
@@ -27,18 +27,23 @@ test.describe('custom admin access and keyboard behavior', () => {
     await page.getByRole('button', { name: 'Log out' }).click();
     await expect(page).toHaveURL(/\/admin\/logout\//);
     await expect(page.getByText('Thanks for spending some quality time with the web site today.')).toBeVisible();
-    await page.goto('http://127.0.0.1:8001/admin/orders/order/');
+    await page.goto(`${(process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api').replace(/\/api\/?$/, '')}/admin/orders/order/`);
     await expect(page).toHaveURL(/\/admin\/login/);
   });
 
   test('customer cannot access Django admin', async ({ page, request }) => {
     const email = `batch43-admin-customer-${Date.now()}@example.com`;
-    const registered = await request.post('http://127.0.0.1:8001/api/auth/register/', {
-      headers: { 'Content-Type': 'application/json', 'X-SUHAASA-GUEST-TOKEN': crypto.randomUUID() },
+    const csrf = await request.get(`${process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api'}/analytics/csrf/`);
+    expect(csrf.ok()).toBeTruthy();
+    const { csrfToken } = await csrf.json();
+    const registered = await request.post(`${process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api'}/auth/register/`, {
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken, 'X-SUHAASA-GUEST-TOKEN': crypto.randomUUID() },
       data: { email, password: ADMIN_PASSWORD, first_name: 'Regular', last_name: 'Customer' },
     });
     expect(registered.status()).toBe(201);
-    await page.goto('http://127.0.0.1:8001/admin/login/');
+    await page.context().clearCookies();
+    await page.goto(`${(process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api').replace(/\/api\/?$/, '')}/admin/login/`);
+    await expect(page.getByLabel('Username:')).toBeVisible();
     await page.getByLabel('Username:').fill(email);
     await page.getByLabel('Password:').fill(ADMIN_PASSWORD);
     await page.getByRole('button', { name: 'Log in' }).click();

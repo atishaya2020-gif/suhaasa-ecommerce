@@ -98,7 +98,7 @@ test('Orders workspace finds a demo checkout and persists a valid transition', a
     await page.locator('.svaasa-status-confirm__actions button[type="submit"]').click();
     await expect(page).toHaveURL(/\/admin\/orders\/order\/$/);
     const orderId = detailUrl.match(/workspace\/(\d+)\/$/)?.[1];
-    await page.goto(`http://127.0.0.1:8001/admin/orders/order/workspace/${orderId}/`);
+    await page.goto(`${(process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api').replace(/\/api\/?$/, '')}/admin/orders/order/workspace/${orderId}/`);
     await page.reload();
     await expect(page.getByText('Processing')).toBeVisible();
   }
@@ -106,10 +106,11 @@ test('Orders workspace finds a demo checkout and persists a valid transition', a
 
 test('Inventory workspace adjusts stock and shows audit history', async ({ page }) => {
   await staffPage(page, '/admin/products/inventoryadjustment/workspace/');
-  const row = page.locator('.svaasa-workspace-table tbody tr').filter({ hasText: 'Playwright Base Product' }).first();
+  const row = page.locator('.svaasa-workspace-table tbody tr').filter({ hasText: 'PW-BASE-001-STD' }).first();
+  await expect(row).toBeVisible();
   const current = Number(await row.locator('td').nth(3).innerText());
   await page.getByRole('link', { name: 'Adjust stock' }).click();
-  const baseVariant = page.getByLabel('Product variant').locator('option').filter({ hasText: 'Playwright Base Product' }).first();
+  const baseVariant = page.getByLabel('Product variant').locator('option').filter({ hasText: 'PW-BASE-001-STD' }).first();
   await page.getByLabel('Product variant').selectOption(await baseVariant.getAttribute('value'));
   await page.getByLabel('Stock change').fill('2');
   await page.getByLabel('Reason').selectOption('restock');
@@ -117,8 +118,8 @@ test('Inventory workspace adjusts stock and shows audit history', async ({ page 
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Apply stock adjustment' }).click();
   await expect(page.getByText('Stock adjusted and recorded in the audit history.')).toBeVisible();
-  await page.goto('http://127.0.0.1:8001/admin/products/inventoryadjustment/workspace/');
+  await page.goto(`${(process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api').replace(/\/api\/?$/, '')}/admin/products/inventoryadjustment/workspace/`);
   await expect(page.getByText('Browser increase').first()).toBeVisible();
-  const adjusted = page.locator('.svaasa-workspace-table tbody tr').filter({ hasText: 'Playwright Base Product' }).first();
+  const adjusted = page.locator('.svaasa-workspace-table tbody tr').filter({ hasText: 'PW-BASE-001-STD' }).first();
   await expect(adjusted.locator('td').nth(3)).toHaveText(String(current + 2));
 });

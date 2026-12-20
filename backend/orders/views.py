@@ -1,4 +1,6 @@
 from decimal import Decimal
+import hashlib
+import json
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -14,6 +16,8 @@ from products.models import InventoryAdjustment, ProductVariant
 from .models import Order, OrderItem, OrderStatusHistory
 from .serializers import OrderSerializer
 from .services import _transition_locked_order
+from marketing.models import OrderDiscountSnapshot, PromotionRedemption
+from marketing.services import validate_promotion
 
 
 FREE_SHIPPING_THRESHOLD = Decimal("1499.00")
@@ -36,7 +40,12 @@ def _checkout_key(request):
     return str(request.META.get("HTTP_IDEMPOTENCY_KEY", "")).strip()
 
 
-def _checkout_matches(order, request, shipping_method):
+def _cart_fingerprint(cart_items):
+    payload = sorted((item.variant_id, item.quantity) for item in cart_items)
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+
+
+def _checkout_matches(order, request, shipping_method, cart_fingerprint):
     return all([
         order.email == str(request.data["email"]).strip().lower(),
         order.full_name == str(request.data["name"]).strip(),
@@ -47,6 +56,9 @@ def _checkout_matches(order, request, shipping_method):
         order.state == str(request.data["state"]).strip(),
         order.pincode == str(request.data["pincode"]).strip(),
         order.shipping_method == shipping_method,
+        (getattr(getattr(order, "discount_snapshot", None), "code", "") or "")
+        == str(request.data.get("coupon_code", request.data.get("coupon", "")) or "").strip().upper(),
+        order.checkout_cart_fingerprint == cart_fingerprint,
     ])
 
 
@@ -79,6 +91,7 @@ class CreateOrderAPIView(APIView):
         if not checkout_key:
             return Response({"detail": "Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            cart_fingerprint = _cart_fingerprint(cart_items)
             # Merge locks the authenticated user before cart rows. Acquire the
             # same lock here so checkout and merge cannot cycle on cart rows.
             get_user_model().objects.select_for_update().get(pk=request.user.pk)
@@ -87,7 +100,7 @@ class CreateOrderAPIView(APIView):
                 checkout_idempotency_key=checkout_key,
             ).first()
             if existing_order:
-                if not _checkout_matches(existing_order, request, shipping_method):
+                if not _checkout_matches(existing_order, request, shipping_method, cart_fingerprint):
                     return Response(
                         {"detail": "This Idempotency-Key was already used with different checkout details."},
                         status=status.HTTP_409_CONFLICT,
@@ -137,11 +150,18 @@ class CreateOrderAPIView(APIView):
                 if shipping_method == "express"
                 else (Decimal("0.00") if subtotal >= FREE_SHIPPING_THRESHOLD else STANDARD_SHIPPING)
             )
+            promotion = discount = None
+            coupon_code = request.data.get("coupon_code", request.data.get("coupon", ""))
+            if coupon_code:
+                promotion, discount, coupon_error = validate_promotion(coupon_code, subtotal, lock=True)
+                if coupon_error:
+                    return Response({"detail": coupon_error}, status=status.HTTP_400_BAD_REQUEST)
 
             order = Order.objects.create(
                 user=request.user,
                 session=session,
                 checkout_idempotency_key=checkout_key,
+                checkout_cart_fingerprint=cart_fingerprint,
                 email=str(request.data["email"]).strip().lower(),
                 full_name=str(request.data["name"]).strip(),
                 phone=str(request.data["phone"]).strip(),
@@ -153,7 +173,7 @@ class CreateOrderAPIView(APIView):
                 shipping_method=shipping_method,
                 shipping_amount=shipping_amount,
                 subtotal=subtotal,
-                total=subtotal + shipping_amount,
+                total=subtotal - (discount or Decimal("0.00")) + shipping_amount,
                 status="placed" if is_demo_order else "pending_payment",
                 payment_status="pending",
                 # Demo orders are informational only: they must never create a
@@ -161,6 +181,11 @@ class CreateOrderAPIView(APIView):
                 stock_reserved=not is_demo_order,
                 is_demo_order=is_demo_order,
             )
+
+            if promotion:
+                OrderDiscountSnapshot.objects.create(order=order, promotion=promotion, code=promotion.code, discount_type=promotion.discount_type, value=promotion.value, subtotal_before=subtotal, discount_amount=discount, subtotal_after=subtotal - discount)
+                if not is_demo_order:
+                    PromotionRedemption.objects.create(promotion=promotion, order=order, user=request.user, discount_amount=discount, code_snapshot=promotion.code)
 
             OrderStatusHistory.objects.create(
                 order=order,

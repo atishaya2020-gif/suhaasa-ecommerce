@@ -7,6 +7,7 @@ class Category(models.Model):
     slug = models.SlugField(max_length=90, unique=True)
     description = models.TextField(blank=True)
     image_url = models.URLField(blank=True)
+    image = models.ImageField(upload_to="categories/", blank=True)
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -59,6 +60,8 @@ class ProductVariant(models.Model):
     stock_quantity = models.PositiveIntegerField(default=0)
     low_stock_threshold = models.PositiveIntegerField(default=5)
     is_active = models.BooleanField(default=True)
+    creation_idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
+    creation_fingerprint = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         ordering = ["id"]

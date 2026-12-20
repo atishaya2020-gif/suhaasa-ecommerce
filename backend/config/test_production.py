@@ -53,6 +53,14 @@ class ProductionEnvironmentValidationTests(TestCase):
     def test_missing_secret_is_rejected(self):
         self.assert_invalid(secret_key="")
 
+    def test_insecure_secret_is_rejected(self):
+        # Too short
+        self.assert_invalid(secret_key="short")
+        # Too few unique characters
+        self.assert_invalid(secret_key="a" * 50)
+        # Starts with django-insecure-
+        self.assert_invalid(secret_key="django-insecure-" + "a" * 50)
+
     def test_development_fallback_secret_is_rejected(self):
         self.assert_invalid(secret_key="dev-only-change-me")
 

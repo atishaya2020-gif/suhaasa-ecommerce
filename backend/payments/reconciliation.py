@@ -7,7 +7,10 @@ from orders.models import Order
 from orders.services import _transition_locked_order
 
 from .models import Payment, Refund
-from .views import amount_in_paise, client
+from django.conf import settings
+
+from .payloads import sanitize_payment_payload
+from .views import _paged_items, amount_in_paise, client
 
 
 UNCERTAIN_PAYMENT_STATUSES = {"created", "authorized", "pending", "unknown"}
@@ -15,9 +18,10 @@ UNCERTAIN_PAYMENT_STATUSES = {"created", "authorized", "pending", "unknown"}
 
 def _payment_attempt(gateway, payment):
     if payment.gateway_payment_id:
-        return gateway.payment.fetch(payment.gateway_payment_id)
-    response = gateway.order.payments(payment.gateway_order_id, {"count": 100, "skip": 0})
-    items = response.get("items", []) if isinstance(response, dict) else []
+        return gateway.payment.fetch(payment.gateway_payment_id, timeout=settings.RAZORPAY_REQUEST_TIMEOUT)
+    items = _paged_items(lambda skip: gateway.order.payments(
+        payment.gateway_order_id, {"count": 100, "skip": skip}, timeout=settings.RAZORPAY_REQUEST_TIMEOUT
+    ))
     matching = [
         item for item in items
         if isinstance(item, dict) and item.get("order_id") == payment.gateway_order_id
@@ -66,7 +70,7 @@ def _apply_payment_result(payment_id, remote):
             return {"state": "stale", "provider_status": remote_status or "unknown"}
 
         payment.gateway_payment_id = str(remote["id"])
-        payment.raw_response = remote
+        payment.raw_response = sanitize_payment_payload(remote, event="reconciliation")
 
         if remote_status in {"created", "pending", "unknown"}:
             payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])

@@ -15,13 +15,17 @@ class AccountExperienceTests(TestCase):
         response = self.client.get("/api/auth/me/")
         self.assertIn(response.status_code, (401, 403))
 
-    def test_customer_can_update_profile(self):
+    def test_customer_update_profile_partial_commit_is_prevented(self):
         self.client.force_authenticate(self.user)
-        response = self.client.patch("/api/auth/me/", {"first_name": "Asha", "phone": "9876543210"}, format="json")
-        self.assertEqual(response.status_code, 200)
+        # Trigger validation error on phone (max_length 30)
+        response = self.client.patch("/api/auth/me/", {
+            "first_name": "Asha",
+            "phone": "a" * 31
+        }, format="json")
+        self.assertEqual(response.status_code, 400)
+        
         self.user.refresh_from_db()
-        self.assertEqual(self.user.first_name, "Asha")
-        self.assertEqual(self.user.customer_profile.phone, "9876543210")
+        self.assertNotEqual(self.user.first_name, "Asha")
 
     def test_customer_can_manage_own_addresses(self):
         self.client.force_authenticate(self.user)

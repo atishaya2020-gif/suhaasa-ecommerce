@@ -4,14 +4,13 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TestCase
-from rest_framework.test import APIRequestFactory
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
 
 from orders.models import Order
 
 from .models import Payment, Refund
 from .refunds import create_refund_request, request_razorpay_refund, apply_refund_webhook, sync_razorpay_refund
-from .views import RazorpayWebhookAPIView
 import hmac
 import hashlib
 from django.conf import settings
@@ -20,7 +19,10 @@ User = get_user_model()
 
 
 class RazorpayRefundIntegrationTests(TestCase):
+    webhook_secret = "test-webhook-secret"
+
     def setUp(self):
+        self.client = APIClient()
         self.owner = User.objects.create_user(username="owner", password="pw", is_staff=True, is_superuser=True)
         self.customer = User.objects.create_user(username="buyer", password="pw")
         self.order = Order.objects.create(
@@ -164,6 +166,88 @@ class RazorpayRefundIntegrationTests(TestCase):
             sync_razorpay_refund(self.refund.id)
         self.refund.refresh_from_db()
         self.assertEqual(self.refund.status, "processing")
+
+    def post_refund_webhook(self, event, entity, event_id="evt-refund"):
+        payload = {
+            "entity": "event",
+            "event": event,
+            "contains": ["refund", "payment"],
+            "payload": {"refund": {"entity": entity}},
+        }
+        body = json.dumps(payload).encode()
+        signature = hmac.new(self.webhook_secret.encode(), body, hashlib.sha256).hexdigest()
+        with override_settings(RAZORPAY_WEBHOOK_SECRET=self.webhook_secret):
+            return self.client.post(
+                "/api/payments/webhook/",
+                data=body,
+                content_type="application/json",
+                HTTP_X_RAZORPAY_SIGNATURE=signature,
+                HTTP_X_RAZORPAY_EVENT_ID=event_id,
+            )
+
+    def test_signed_refund_processed_webhook_is_idempotent(self):
+        self.refund.gateway_refund_id = "rfnd_http_webhook"
+        self.refund.status = "processing"
+        self.refund.save(update_fields=["gateway_refund_id", "status"])
+        entity = {
+            "id": "rfnd_http_webhook", "status": "processed", "amount": 439800,
+            "currency": "INR", "payment_id": "pay_test_refund",
+        }
+        first = self.post_refund_webhook("refund.processed", entity)
+        second = self.post_refund_webhook("refund.processed", entity)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.data["status"], "duplicate")
+        self.refund.refresh_from_db(); self.payment.refresh_from_db(); self.order.refresh_from_db()
+        self.assertEqual(self.refund.status, "processed")
+        self.assertEqual(self.payment.status, "refunded")
+        self.assertEqual(self.order.payment_status, "refunded")
+
+    def test_signed_refund_speed_change_is_bookkeeping_only(self):
+        self.refund.gateway_refund_id = "rfnd_speed"
+        self.refund.status = "processing"
+        self.refund.save(update_fields=["gateway_refund_id", "status"])
+        response = self.post_refund_webhook(
+            "refund.speed_changed",
+            {"id": "rfnd_speed", "status": "processed"},
+            event_id="evt-refund-speed",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "ignored")
+        self.refund.refresh_from_db()
+        self.assertEqual(self.refund.status, "processing")
+
+    def test_signed_refund_missing_financial_fields_is_rejected_without_transition(self):
+        self.refund.gateway_refund_id = "rfnd-incomplete"
+        self.refund.status = "processing"
+        self.refund.save(update_fields=["gateway_refund_id", "status"])
+        response = self.post_refund_webhook(
+            "refund.failed",
+            {"id": "rfnd-incomplete", "status": "failed", "payment_id": "pay_test_refund"},
+            event_id="evt-refund-incomplete",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.refund.refresh_from_db()
+        self.assertEqual(self.refund.status, "processing")
+
+    def test_signed_refund_unknown_local_entity_is_acknowledged(self):
+        response = self.post_refund_webhook(
+            "refund.failed",
+            {"id": "rfnd-unknown", "status": "failed", "amount": 439800, "currency": "INR", "payment_id": "pay_test_refund"},
+            event_id="evt-refund-unknown",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "ignored")
+
+    def test_signed_refund_invalid_signature_is_rejected(self):
+        payload = {"event": "refund.failed", "payload": {"refund": {"entity": {}}}}
+        body = json.dumps(payload).encode()
+        with override_settings(RAZORPAY_WEBHOOK_SECRET=self.webhook_secret):
+            response = self.client.post(
+                "/api/payments/webhook/", data=body, content_type="application/json",
+                HTTP_X_RAZORPAY_SIGNATURE="invalid", HTTP_X_RAZORPAY_EVENT_ID="evt-bad-refund-signature",
+            )
+        self.assertEqual(response.status_code, 400)
 
     def test_refund_processed_webhook_is_idempotent(self):
         self.refund.gateway_refund_id = "rfnd_webhook"

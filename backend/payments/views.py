@@ -20,6 +20,7 @@ import logging
 from orders.models import Order
 from orders.services import _transition_locked_order
 from .models import Payment, WebhookEvent
+from .payloads import sanitize_payment_payload
 
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,9 @@ def amount_in_paise(amount):
     return int((Decimal(amount) * 100).quantize(Decimal("1")))
 
 
-def gateway_payment_matches(payment, remote_payment):
+def gateway_payment_matches(payment, remote_payment, *, expected_payment_id=None):
+    if expected_payment_id and remote_payment.get("id") != expected_payment_id:
+        return False
     if remote_payment.get("order_id") != payment.gateway_order_id:
         return False
     if str(remote_payment.get("status", "")).lower() != "captured":
@@ -68,6 +71,63 @@ def payment_response(payment, order):
 
 
 WEBHOOK_LEASE_SECONDS = 120
+
+PAYMENT_FINANCIAL_EVENTS = frozenset({
+    "payment.captured",
+    "order.paid",
+    "payment.failed",
+})
+PAYMENT_BOOKKEEPING_EVENTS = frozenset({
+    "payment.authorized",
+    "payment.pending",
+})
+REFUND_FINANCIAL_EVENTS = frozenset({
+    "refund.created",
+    "refund.processed",
+    "refund.failed",
+})
+REFUND_BOOKKEEPING_EVENTS = frozenset({
+    "refund.speed_changed",
+})
+
+
+def _webhook_entity(payload, resource):
+    payload_data = payload.get("payload")
+    if not isinstance(payload_data, dict):
+        return None
+    resource_data = payload_data.get(resource)
+    if not isinstance(resource_data, dict):
+        return None
+    entity = resource_data.get("entity")
+    return entity if isinstance(entity, dict) else None
+
+
+def _payment_webhook_validation_error(event, entity):
+    if entity is None:
+        return "Payment webhook entity is missing or invalid."
+    required = ("id", "order_id", "amount", "currency", "status")
+    if any(entity.get(field) in (None, "") for field in required):
+        return "Payment webhook entity is incomplete."
+    expected_status = "failed" if event == "payment.failed" else "captured"
+    if str(entity.get("status", "")).lower() != expected_status:
+        return "Payment webhook status does not match the event."
+    return None
+
+
+def _refund_webhook_validation_error(event, entity):
+    if entity is None:
+        return "Refund webhook entity is missing or invalid."
+    required = ("id", "payment_id", "amount", "currency", "status")
+    if any(entity.get(field) in (None, "") for field in required):
+        return "Refund webhook entity is incomplete."
+    expected_statuses = {
+        "refund.created": {"created", "pending", "processed"},
+        "refund.processed": {"processed"},
+        "refund.failed": {"failed"},
+    }
+    if str(entity.get("status", "")).lower() not in expected_statuses[event]:
+        return "Refund webhook status does not match the event."
+    return None
 
 
 def _claim_webhook_event(event_id, event, *, now=None):
@@ -149,7 +209,9 @@ def _paged_items(fetch_page):
 
 
 def remote_order_payments(gateway, remote_order_id):
-    return _paged_items(lambda skip: gateway.order.payments(remote_order_id, {"count": 100, "skip": skip}))
+    return _paged_items(lambda skip: gateway.order.payments(
+        remote_order_id, {"count": 100, "skip": skip}, timeout=settings.RAZORPAY_REQUEST_TIMEOUT
+    ))
 
 
 def validate_remote_order(gateway, remote, order, expected_amount_paise):
@@ -183,7 +245,10 @@ def validate_remote_order(gateway, remote, order, expected_amount_paise):
 
 
 def find_remote_order(gateway, order):
-    items = _paged_items(lambda skip: gateway.order.all({"receipt": order.order_number, "count": 100, "skip": skip}))
+    items = _paged_items(lambda skip: gateway.order.all(
+        {"receipt": order.order_number, "count": 100, "skip": skip},
+        timeout=settings.RAZORPAY_REQUEST_TIMEOUT,
+    ))
     matching_items = [item for item in items if isinstance(item, dict) and item.get("receipt") == order.order_number]
     if len(matching_items) > 1:
         return None, "Multiple gateway orders matched the local receipt."
@@ -201,7 +266,7 @@ def persist_remote_payment(remote, order):
         amount=order.total,
         currency="INR",
         status="created",
-        raw_response=dict(remote),
+        raw_response=sanitize_payment_payload(remote, event="order.created"),
     )
 
 
@@ -265,7 +330,7 @@ class CreateRazorpayOrderAPIView(APIView):
                         "currency": "INR",
                         "receipt": order.order_number,
                         "notes": {"suhaasa_order_number": order.order_number},
-                    })
+                    }, timeout=settings.RAZORPAY_REQUEST_TIMEOUT)
                 except Exception:
                     logger.exception("Gateway payment-order creation failed", extra={"event": "payment_order_create_failed", "order_number": order.order_number})
                     try:
@@ -325,9 +390,9 @@ class VerifyRazorpayPaymentAPIView(APIView):
                 "razorpay_payment_id": payment_id,
                 "razorpay_signature": signature,
             })
-            remote_payment = gateway.payment.fetch(payment_id)
+            remote_payment = gateway.payment.fetch(payment_id, timeout=settings.RAZORPAY_REQUEST_TIMEOUT)
 
-            if not gateway_payment_matches(payment, remote_payment):
+            if not gateway_payment_matches(payment, remote_payment, expected_payment_id=payment_id):
                 return Response(
                     {"detail": "Payment has not been captured."},
                     status=status.HTTP_409_CONFLICT,
@@ -356,8 +421,8 @@ class VerifyRazorpayPaymentAPIView(APIView):
             payment.gateway_payment_id = payment_id
             payment.status = "captured"
             payment.raw_response = {
-                "razorpay_payment_id": payment_id,
-                "razorpay_order_id": gateway_order_id,
+                "provider": sanitize_payment_payload(remote_payment, event="client.verify"),
+                "verification": {"source": "client_verify", "signature_verified": True},
             }
             payment.save(update_fields=["gateway_payment_id", "status", "raw_response", "updated_at"])
 
@@ -371,6 +436,9 @@ class VerifyRazorpayPaymentAPIView(APIView):
             order.payment_status = "paid"
             order.stock_reserved = False
             order.save(update_fields=["payment_status", "stock_reserved", "updated_at"])
+
+            from marketing.services import confirm_promotion_redemption
+            confirm_promotion_redemption(order)
 
             if order.session_id:
                 order.session.cart_items.all().delete()
@@ -402,10 +470,21 @@ class RazorpayWebhookAPIView(APIView):
             payload = json.loads(request.body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return Response({"detail": "Invalid webhook payload."}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(payload, dict):
+            return Response({"detail": "Invalid webhook payload."}, status=status.HTTP_400_BAD_REQUEST)
 
         event = payload.get("event", "")
-        event_id = str(request.META.get("HTTP_X_RAZORPAY_EVENT_ID") or payload.get("event_id") or "").strip()
-        if not event_id or not isinstance(event, str) or not event:
+        if not isinstance(event, str) or not event:
+            return Response({"detail": "Webhook event identifier is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        header_event_id = request.META.get("HTTP_X_RAZORPAY_EVENT_ID", "").strip()
+        # Razorpay documents the header as the stable identity across retries.
+        # Keep the payload fallback only for non-production compatibility; it is
+        # deliberately not treated as equivalent in production.
+        if settings.DEPLOYMENT_ENV == "production" and not header_event_id:
+            return Response({"detail": "Webhook event identifier header is required."}, status=status.HTTP_400_BAD_REQUEST)
+        event_id = header_event_id or str(payload.get("event_id") or "").strip()
+        if not event_id:
             return Response({"detail": "Webhook event identifier is required."}, status=status.HTTP_400_BAD_REQUEST)
 
         claim_token = _claim_webhook_event(event_id, event)
@@ -420,18 +499,44 @@ class RazorpayWebhookAPIView(APIView):
 
     def _process_claimed_event(self, request, payload, event, event_id, claim_token):
 
-        # Refund webhooks are handled independently from payment webhooks.
-        # Razorpay documents refund.created, refund.processed and refund.failed.
-        # The raw request body is still used for signature verification above.
-        if event.startswith("refund."):
+        if event in REFUND_FINANCIAL_EVENTS:
             from .refunds import apply_refund_webhook
 
-            refund_entity = payload.get("payload", {}).get("refund", {}).get("entity", {})
+            refund_entity = _webhook_entity(payload, "refund")
+            validation_error = _refund_webhook_validation_error(event, refund_entity)
+            if validation_error:
+                _complete_webhook_event(event_id, claim_token)
+                return Response({"detail": validation_error, "status": "ignored"}, status=status.HTTP_400_BAD_REQUEST)
             refund = apply_refund_webhook(event=event, refund_entity=refund_entity)
             _complete_webhook_event(event_id, claim_token)
             return Response({"status": "ok" if refund else "ignored"})
 
-        entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
+        if event in REFUND_BOOKKEEPING_EVENTS:
+            refund_entity = _webhook_entity(payload, "refund")
+            if refund_entity is None or not str(refund_entity.get("id", "")).strip():
+                _complete_webhook_event(event_id, claim_token)
+                return Response({"detail": "Refund webhook entity is missing or invalid.", "status": "ignored"}, status=status.HTTP_400_BAD_REQUEST)
+            _complete_webhook_event(event_id, claim_token)
+            return Response({"status": "ignored"})
+
+        if event not in PAYMENT_FINANCIAL_EVENTS and event not in PAYMENT_BOOKKEEPING_EVENTS:
+            _complete_webhook_event(event_id, claim_token)
+            return Response({"status": "ignored"})
+
+        entity = _webhook_entity(payload, "payment")
+        if event in PAYMENT_FINANCIAL_EVENTS:
+            validation_error = _payment_webhook_validation_error(event, entity)
+            if validation_error:
+                _complete_webhook_event(event_id, claim_token)
+                return Response({"detail": validation_error, "status": "ignored"}, status=status.HTTP_400_BAD_REQUEST)
+        elif entity is None or not str(entity.get("id", "")).strip() or not str(entity.get("order_id", "")).strip():
+            _complete_webhook_event(event_id, claim_token)
+            return Response({"detail": "Payment webhook entity is missing or invalid.", "status": "ignored"}, status=status.HTTP_400_BAD_REQUEST)
+
+        if event in PAYMENT_BOOKKEEPING_EVENTS:
+            _complete_webhook_event(event_id, claim_token)
+            return Response({"status": "ignored"})
+
         gateway_payment_id = str(entity.get("id", "")).strip()
         gateway_order_id = str(entity.get("order_id", "")).strip()
 
@@ -480,18 +585,18 @@ class RazorpayWebhookAPIView(APIView):
                 payment.gateway_payment_id = gateway_payment_id
 
                 if order.payment_status == "paid" and payment.status == "captured":
-                    payment.raw_response = payload
+                    payment.raw_response = sanitize_payment_payload(payload, event=event)
                     payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])
 
                 elif not order.stock_reserved:
                     payment.status = "captured"
-                    payment.raw_response = payload
+                    payment.raw_response = sanitize_payment_payload(payload, event=event)
                     payment.save(update_fields=["gateway_payment_id", "status", "raw_response", "updated_at"])
                     reconciliation_required = True
 
                 else:
                     payment.status = "captured"
-                    payment.raw_response = payload
+                    payment.raw_response = sanitize_payment_payload(payload, event=event)
                     payment.save(update_fields=["gateway_payment_id", "status", "raw_response", "updated_at"])
 
                     _transition_locked_order(
@@ -505,12 +610,33 @@ class RazorpayWebhookAPIView(APIView):
                     order.stock_reserved = False
                     order.save(update_fields=["payment_status", "stock_reserved", "updated_at"])
 
+                    from marketing.services import confirm_promotion_redemption
+                    confirm_promotion_redemption(order)
+
                     if order.session_id:
                         order.session.cart_items.all().delete()
 
             elif event == "payment.failed":
+                if gateway_order_id != payment.gateway_order_id:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Invalid payment identity."}, status=status.HTTP_400_BAD_REQUEST)
+                if entity.get("currency") != payment.currency:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Payment currency does not match the local payment."}, status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    amount_matches = int(entity.get("amount")) == amount_in_paise(payment.amount)
+                except (TypeError, ValueError, InvalidOperation):
+                    amount_matches = False
+                if not amount_matches:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Payment amount does not match the local payment."}, status=status.HTTP_400_BAD_REQUEST)
+                if payment.gateway_payment_id and payment.gateway_payment_id != gateway_payment_id:
+                    _complete_webhook_event(event_id, claim_token)
+                    return Response({"detail": "Payment identity does not match the recorded payment."}, status=status.HTTP_400_BAD_REQUEST)
+                payment.gateway_payment_id = gateway_payment_id
+
                 if order.payment_status == "paid":
-                    payment.raw_response = payload
+                    payment.raw_response = sanitize_payment_payload(payload, event=event)
                     payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])
 
                 elif order.status in {"cancelled", "expired"}:
@@ -518,7 +644,7 @@ class RazorpayWebhookAPIView(APIView):
                     # reservation has already been released. Never attempt a
                     # second order transition or inventory release.
                     payment.status = "failed"
-                    payment.raw_response = payload
+                    payment.raw_response = sanitize_payment_payload(payload, event=event)
                     payment.save(update_fields=["gateway_payment_id", "status", "raw_response", "updated_at"])
 
                 else:
@@ -531,11 +657,11 @@ class RazorpayWebhookAPIView(APIView):
                         note="Payment failed; order cancelled and reserved stock released.",
                     )
 
-                    payment.raw_response = payload
+                    payment.raw_response = sanitize_payment_payload(payload, event=event)
                     payment.save(update_fields=["gateway_payment_id", "status", "raw_response", "updated_at"])
 
             else:
-                payment.raw_response = payload
+                payment.raw_response = sanitize_payment_payload(payload, event=event)
                 payment.save(update_fields=["gateway_payment_id", "raw_response", "updated_at"])
 
         _complete_webhook_event(event_id, claim_token)

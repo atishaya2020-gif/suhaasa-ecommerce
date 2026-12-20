@@ -88,6 +88,7 @@ class PaymentCaptureRegressionTests(TestCase):
                         "order_id": self.payment.gateway_order_id,
                         "amount": 59900,
                         "currency": "INR",
+                        "status": "captured",
                     }
                 }
             },
@@ -135,6 +136,7 @@ class PaymentCaptureRegressionTests(TestCase):
         gateway = MagicMock()
         gateway.utility.verify_payment_signature.return_value = None
         gateway.payment.fetch.return_value = {
+            "id": "pay_verify_regression",
             "order_id": self.payment.gateway_order_id,
             "status": "captured",
             "amount": 59900,

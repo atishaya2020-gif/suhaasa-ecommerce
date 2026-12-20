@@ -1,14 +1,24 @@
-from django.contrib.admin.views.decorators import staff_member_required
+from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
-
 from .models import Notification
 from .services import sync_owner_notifications
 
 
-@staff_member_required
+def owner_required(view):
+    def wrapped(request, *args, **kwargs):
+        owner_username = getattr(settings, "SVAASA_ADMIN_OWNER_USERNAME", "")
+        user = request.user
+        if not (owner_username and user.is_authenticated and user.is_active and user.is_staff and user.username == owner_username):
+            return JsonResponse({"detail": "The configured admin owner account is required."}, status=403 if user.is_authenticated else 401)
+        return view(request, *args, **kwargs)
+    wrapped.__name__ = view.__name__
+    return wrapped
+
+
+@owner_required
 @require_GET
 def notification_list(request):
     sync_owner_notifications(request.user)
@@ -35,7 +45,7 @@ def notification_list(request):
     })
 
 
-@staff_member_required
+@owner_required
 @require_POST
 def mark_read(request, notification_id):
     notification = get_object_or_404(Notification, pk=notification_id, recipient=request.user)
@@ -46,7 +56,7 @@ def mark_read(request, notification_id):
     return JsonResponse({"ok": True, "id": notification.id})
 
 
-@staff_member_required
+@owner_required
 @require_POST
 def mark_all_read(request):
     now = timezone.now()

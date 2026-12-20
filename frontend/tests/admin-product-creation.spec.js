@@ -11,7 +11,7 @@ async function openCreate(page, viewport) {
   await page.getByLabel('Username').fill(ADMIN_USERNAME);
   await page.getByLabel('Password').fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: /Enter administration/i }).click();
-  await expect(page.getByRole('heading', { name: /Good morning/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible();
   await page.goto('/admin-app/products');
   await page.getByRole('button', { name: 'Add product' }).click();
   await expect(page.getByRole('heading', { name: 'Create Product' })).toBeVisible();

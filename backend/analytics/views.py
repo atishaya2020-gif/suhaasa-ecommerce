@@ -13,6 +13,7 @@ from accounts.models import CustomerProfile
 from orders.models import Order
 
 from .models import PageView
+from .reporting import build_report
 
 
 def _clean(value, max_length):
@@ -118,6 +119,7 @@ def dashboard_data(request):
     )
 
     result = {
+        **build_report(days),
         "period_days": days,
         "traffic": {
             "pageviews": traffic.count(),

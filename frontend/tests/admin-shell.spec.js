@@ -8,10 +8,10 @@ test.describe('M4.0.2 admin shell', () => {
     await page.getByLabel('Username').fill(ADMIN_USERNAME);
     await page.getByLabel('Password').fill(ADMIN_PASSWORD);
     await page.getByRole('button', { name: /Enter administration/i }).click();
-    await expect(page.getByRole('heading', { name: /Good morning/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible();
     await expect(page.getByText('Genuine revenue')).toBeVisible();
     await page.reload();
-    await expect(page.getByRole('heading', { name: /Good morning/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible();
   });
 
   test('navigates read-only workspaces and toggles theme/search', async ({ page }) => {
@@ -36,7 +36,7 @@ test.describe('M4.0.2 admin shell', () => {
     await page.getByLabel('Username').fill(ADMIN_USERNAME);
     await page.getByLabel('Password').fill(ADMIN_PASSWORD);
     await page.getByRole('button', { name: /Enter administration/i }).click();
-    await expect(page.getByRole('heading', { name: /Good morning/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await expect(page.getByRole('navigation', { name: 'Admin navigation' })).toBeVisible();

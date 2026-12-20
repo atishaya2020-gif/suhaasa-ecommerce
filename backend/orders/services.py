@@ -101,6 +101,8 @@ def _transition_locked_order(order, new_status, *, changed_by=None, note=""):
 
     if new_status in {"cancelled", "expired"}:
         if previous_status == "pending_payment":
+            from marketing.services import release_promotion_redemption
+            release_promotion_redemption(order)
             release_reserved_inventory(order)
             if order.payment_status == "pending":
                 order.payment_status = "failed"
@@ -127,9 +129,14 @@ def _transition_locked_order(order, new_status, *, changed_by=None, note=""):
     return order, history
 
 
-def transition_order_status(order, new_status, *, changed_by=None, note=""):
+def transition_order_status(order, new_status, *, changed_by=None, note="", expected_status=None):
     with transaction.atomic():
         locked_order = Order.objects.select_for_update().get(pk=order.pk)
+        if expected_status is not None and locked_order.status != expected_status:
+            raise ValidationError(
+                "The order changed after it was loaded.",
+                code="stale_order",
+            )
         updated, _ = _transition_locked_order(
             locked_order,
             new_status,

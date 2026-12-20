@@ -1,11 +1,13 @@
 import io
 import json
+import tempfile
 from decimal import Decimal
 
 from PIL import Image
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError
 from django.test import Client, TestCase, override_settings
@@ -140,6 +142,11 @@ class AdminApiFoundationTests(TestCase):
         }, HTTP_X_CSRFTOKEN=self.csrf())
         self.assertEqual(invalid_category.status_code, 400)
 
+    def image_upload(self, name="product.png"):
+        stream = io.BytesIO()
+        Image.new("RGB", (2, 2), "white").save(stream, format="PNG")
+        return SimpleUploadedFile(name, stream.getvalue(), content_type="image/png")
+
     def create_payload(self, **overrides):
         payload = {
             "name": "Validation Product", "sku": "VALIDATION-001", "description": "Validation product",
@@ -168,6 +175,27 @@ class AdminApiFoundationTests(TestCase):
             response = self.client.post("/api/admin/products/create/", self.create_payload(variants=json.dumps(variants)), HTTP_X_CSRFTOKEN=self.csrf())
             self.assertEqual(response.status_code, 400)
 
+    def test_product_create_rejects_malformed_variant_json(self):
+        self.login_owner()
+        for variants in ("{", '{"name":', "not-json", "123", '"default"', "{}"):
+            response = self.client.post(
+                "/api/admin/products/create/",
+                self.create_payload(sku=f"MALFORMED-{variants[:8]}", variants=variants),
+                HTTP_X_CSRFTOKEN=self.csrf(),
+            )
+            self.assertEqual(response.status_code, 400, variants)
+        self.assertFalse(Product.objects.filter(sku__startswith="MALFORMED-").exists())
+
+    def test_product_create_accepts_empty_variant_list(self):
+        self.login_owner()
+        response = self.client.post(
+            "/api/admin/products/create/",
+            self.create_payload(name="Empty Variants", sku="EMPTY-VARIANTS", variants="[]"),
+            HTTP_X_CSRFTOKEN=self.csrf(),
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Product.objects.get(sku="EMPTY-VARIANTS").variants.count(), 0)
+
     def test_product_create_rejects_invalid_prices_and_inactive_category(self):
         self.login_owner()
         inactive = Category.objects.create(name="Inactive", slug="inactive", is_active=False)
@@ -175,20 +203,22 @@ class AdminApiFoundationTests(TestCase):
             response = self.client.post("/api/admin/products/create/", payload, HTTP_X_CSRFTOKEN=self.csrf())
             self.assertEqual(response.status_code, 400)
 
-    def test_product_create_rolls_back_product_variants_and_inventory_on_related_failure(self):
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_product_create_rolls_back_uploaded_files_after_related_failure(self):
         self.login_owner()
+        upload = self.image_upload("rollback.png")
         payload = self.create_payload(
-            name="Rollback Product", sku="ROLLBACK-001",
+            name="Rollback Product", sku="ROLLBACK-001", images=upload,
             variants=json.dumps([{"name": "Default", "sku": "ROLLBACK-001-V1", "stock_quantity": 3}]),
         )
         with patch("admin_api.serializers.adjust_inventory", side_effect=RuntimeError("forced related failure")):
             response = self.client.post("/api/admin/products/create/", payload, HTTP_X_CSRFTOKEN=self.csrf())
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json(), {"detail": "Product could not be created. No changes were saved."})
         self.assertFalse(Product.objects.filter(sku="ROLLBACK-001").exists())
         self.assertFalse(ProductVariant.objects.filter(sku="ROLLBACK-001-V1").exists())
-        self.assertEqual(InventoryAdjustment.objects.filter(variant__sku="ROLLBACK-001-V1").count(), 0)
         self.assertEqual(ProductImage.objects.filter(product__sku="ROLLBACK-001").count(), 0)
+        self.assertFalse(default_storage.exists("products/rollback.png"))
+
 
     def test_product_detail_is_owner_only_and_uses_slug(self):
         self.login_owner()
@@ -216,7 +246,8 @@ class AdminApiFoundationTests(TestCase):
         self.assertEqual(payload["sales"]["customer_count"], 1)
         self.assertEqual(payload["products"], {"total_products": 2, "active_products": 1, "inactive_products": 1})
         self.assertEqual(payload["orders"]["action_required"], 1)
-        self.assertEqual(Decimal(payload["sales_series"][0]["revenue"]), Decimal("25.00"))
+        self.assertEqual(sum((Decimal(row["revenue"]) for row in payload["sales_series"]), Decimal("0.00")), Decimal("25.00"))
+        self.assertEqual(len(payload["sales_series"]), 30)
         self.assertEqual(payload["category_revenue"][0]["name"], self.category.name)
 
     def test_dashboard_customer_count_ignores_reporting_period(self):

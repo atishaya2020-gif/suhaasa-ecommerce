@@ -3,9 +3,17 @@ from .models import Category, InventoryAdjustment, Product, ProductImage, Produc
 
 
 class CategorySerializer(serializers.ModelSerializer):
+    image_src = serializers.SerializerMethodField()
+
     class Meta:
         model = Category
-        fields = ["id", "name", "slug", "description", "image_url", "sort_order"]
+        fields = ["id", "name", "slug", "description", "image_url", "image_src", "sort_order"]
+
+    def get_image_src(self, obj):
+        if obj.image:
+            request = self.context.get("request")
+            return request.build_absolute_uri(obj.image.url) if request else obj.image.url
+        return obj.image_url or None
 
 
 class ProductImageSerializer(serializers.ModelSerializer):

@@ -3,7 +3,7 @@ from datetime import timedelta
 import os
 from dotenv import load_dotenv
 
-from .production import parse_bool, parse_positive_int, resolve_deployment_environment, validate_production_environment
+from .production import parse_bool, parse_positive_float, parse_positive_int, parse_non_negative_int, resolve_deployment_environment, validate_production_environment
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -28,14 +28,30 @@ CORS_ALLOWED_ORIGINS_VALUE = os.getenv(
 )
 CSRF_TRUSTED_ORIGINS_VALUE = os.getenv("CSRF_TRUSTED_ORIGINS", "")
 DJANGO_SECURE_COOKIES = parse_bool(
-    os.getenv("DJANGO_SECURE_COOKIES", "False"), name="DJANGO_SECURE_COOKIES"
+    os.getenv("DJANGO_SECURE_COOKIES", "True" if DEPLOYMENT_ENV == "production" else "False"),
+    name="DJANGO_SECURE_COOKIES",
 )
 SECURE_SSL_REDIRECT = parse_bool(
-    os.getenv("DJANGO_SECURE_SSL_REDIRECT", "False"), name="DJANGO_SECURE_SSL_REDIRECT"
+    os.getenv("DJANGO_SECURE_SSL_REDIRECT", "True" if DEPLOYMENT_ENV == "production" else "False"),
+    name="DJANGO_SECURE_SSL_REDIRECT",
+)
+SECURE_HSTS_SECONDS = parse_non_negative_int(
+    os.getenv("DJANGO_SECURE_HSTS_SECONDS", "31536000" if DEPLOYMENT_ENV == "production" else "0"),
+    name="DJANGO_SECURE_HSTS_SECONDS",
+    default=0,
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = parse_bool(
+    os.getenv("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", "True" if DEPLOYMENT_ENV == "production" else "False"),
+    name="DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS",
+)
+SECURE_HSTS_PRELOAD = parse_bool(
+    os.getenv("DJANGO_SECURE_HSTS_PRELOAD", "False"),
+    name="DJANGO_SECURE_HSTS_PRELOAD",
 )
 TRUSTED_PROXY_SSL = parse_bool(
     os.getenv("DJANGO_TRUSTED_PROXY_SSL", "False"), name="DJANGO_TRUSTED_PROXY_SSL"
 )
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if TRUSTED_PROXY_SSL else None
 DB_CONNECT_TIMEOUT = parse_positive_int(os.getenv("DB_CONNECT_TIMEOUT", "10"), name="DB_CONNECT_TIMEOUT")
 DB_SSLMODE = os.getenv("DB_SSLMODE", "disable" if DEPLOYMENT_ENV == "development" else "require").strip().lower()
 DB_OPTIONS = {
@@ -84,7 +100,9 @@ INSTALLED_APPS = [
     "payments",
     "analytics",
     "notifications",
+    "marketing",
     "admin_api",
+    "store_settings",
 ]
 
 MIDDLEWARE = [
@@ -139,6 +157,7 @@ else:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / os.getenv("DB_NAME", "db.sqlite3"),
+            "OPTIONS": {"timeout": parse_positive_int(os.getenv("DB_SQLITE_TIMEOUT", "5"), name="DB_SQLITE_TIMEOUT")},
         }
     }
 
@@ -179,6 +198,7 @@ CSRF_COOKIE_SAMESITE = "Lax"
 CORS_ALLOW_HEADERS = [
     "accept", "accept-encoding", "authorization", "content-type", "dnt", "origin",
     "user-agent", "x-csrftoken", "x-requested-with", "x-suhaasa-guest-token", "idempotency-key",
+    "x-product-image-delete-policy",
 ]
 
 REST_FRAMEWORK = {
@@ -205,6 +225,13 @@ SIMPLE_JWT = {
 RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
 RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
 RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+RAZORPAY_CONNECT_TIMEOUT = parse_positive_float(
+    os.getenv("RAZORPAY_CONNECT_TIMEOUT", "3"), name="RAZORPAY_CONNECT_TIMEOUT", maximum=30.0
+)
+RAZORPAY_READ_TIMEOUT = parse_positive_float(
+    os.getenv("RAZORPAY_READ_TIMEOUT", "10"), name="RAZORPAY_READ_TIMEOUT", maximum=120.0
+)
+RAZORPAY_REQUEST_TIMEOUT = (RAZORPAY_CONNECT_TIMEOUT, RAZORPAY_READ_TIMEOUT)
 PENDING_PAYMENT_RESERVATION_SECONDS = int(os.getenv("PENDING_PAYMENT_RESERVATION_SECONDS", "1800"))
 
 LOG_LEVEL = os.getenv("DJANGO_LOG_LEVEL", "INFO").upper()

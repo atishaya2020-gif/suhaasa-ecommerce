@@ -105,8 +105,17 @@ class PaymentStateTransitionTests(TestCase):
         )
 
     def _post_webhook(self, event, payment_id="pay_test_123", order_id="order_test_123", amount=59900, currency="INR", event_id=None):
+        event_status = {
+            "payment.captured": "captured",
+            "order.paid": "captured",
+            "payment.failed": "failed",
+            "payment.authorized": "authorized",
+            "payment.pending": "pending",
+        }.get(event, "captured")
         payload = {
+            "entity": "event",
             "event": event,
+            "contains": ["payment"],
             "payload": {
                 "payment": {
                     "entity": {
@@ -114,6 +123,7 @@ class PaymentStateTransitionTests(TestCase):
                         "order_id": order_id,
                         "amount": amount,
                         "currency": currency,
+                        "status": event_status,
                     }
                 }
             },
@@ -140,6 +150,70 @@ class PaymentStateTransitionTests(TestCase):
         self.assertIsNotNone(event.processed_at)
         self.assertIsNone(event.lease_expires_at)
         return event
+
+    def test_signed_order_paid_event_uses_capture_validation(self):
+        response = self._post_webhook("order.paid", event_id="evt-order-paid")
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db(); self.payment.refresh_from_db()
+        self.assertEqual(self.order.payment_status, "paid")
+        self.assertEqual(self.payment.status, "captured")
+
+    def test_signed_payment_authorized_event_is_bookkeeping_only(self):
+        response = self._post_webhook("payment.authorized", event_id="evt-authorized")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "ignored")
+        self.order.refresh_from_db(); self.payment.refresh_from_db()
+        self.assertEqual(self.order.payment_status, "pending")
+        self.assertEqual(self.payment.status, "created")
+        self._assert_event_completed("evt-authorized")
+
+    def test_signed_payment_pending_event_is_bookkeeping_only(self):
+        response = self._post_webhook("payment.pending", event_id="evt-pending")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "ignored")
+        self.order.refresh_from_db(); self.payment.refresh_from_db()
+        self.assertEqual(self.order.payment_status, "pending")
+        self.assertEqual(self.payment.status, "created")
+
+    def test_signed_unknown_event_is_acknowledged_without_state_change(self):
+        response = self._post_webhook("payment.unknown", event_id="evt-unknown-event")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "ignored")
+        self.order.refresh_from_db(); self.payment.refresh_from_db()
+        self.assertEqual(self.order.payment_status, "pending")
+        self.assertEqual(self.payment.status, "created")
+
+    def test_payment_failed_requires_complete_financial_entity(self):
+        event_id = "evt-incomplete-failure"
+        response = self._post_webhook("payment.failed", amount=None, event_id=event_id)
+        self.assertEqual(response.status_code, 400)
+        self._assert_event_completed(event_id)
+        self.order.refresh_from_db(); self.payment.refresh_from_db()
+        self.assertEqual(self.order.status, "pending_payment")
+        self.assertEqual(self.payment.status, "created")
+
+    def test_failure_followed_by_valid_capture_completes_order(self):
+        failed = self._post_webhook("payment.failed", event_id="evt-failure-before-capture")
+        captured = self._post_webhook("payment.captured", event_id="evt-capture-after-failure")
+        self.assertEqual(failed.status_code, 200)
+        self.assertEqual(captured.status_code, 409)
+        self.assertEqual(captured.data["status"], "reconciliation_required")
+        self.order.refresh_from_db(); self.payment.refresh_from_db()
+        self.assertEqual(self.order.payment_status, "failed")
+        self.assertEqual(self.order.status, "cancelled")
+        self.assertEqual(self.payment.status, "captured")
+
+    def test_payment_entity_must_be_an_object(self):
+        payload = {"event": "payment.failed", "payload": {"payment": {"entity": []}}}
+        body = json.dumps(payload).encode()
+        signature = hmac.new(b"test-webhook-secret", body, hashlib.sha256).hexdigest()
+        with override_settings(RAZORPAY_WEBHOOK_SECRET="test-webhook-secret"):
+            response = self.client.post(
+                "/api/payments/webhook/", data=body, content_type="application/json",
+                HTTP_X_RAZORPAY_SIGNATURE=signature, HTTP_X_RAZORPAY_EVENT_ID="evt-invalid-entity-type",
+            )
+        self.assertEqual(response.status_code, 400)
+        self._assert_event_completed("evt-invalid-entity-type")
 
     def test_unknown_local_payment_is_intentionally_ignored_and_completed(self):
         event_id = "evt-unknown-local-payment"
@@ -370,6 +444,25 @@ class PaymentStateTransitionTests(TestCase):
         self.assertEqual(self.order.payment_status, "pending")
         self.assertTrue(self.order.stock_reserved)
         self.assertEqual(self.variant.stock_quantity, 0)
+
+    def test_production_requires_event_id_header(self):
+        payload = {
+            "entity": "event",
+            "event": "payment.captured",
+            "payload": {"payment": {"entity": {
+                "id": "pay_test_123", "order_id": "order_test_123",
+                "amount": 59900, "currency": "INR", "status": "captured",
+            }}},
+        }
+        body = json.dumps(payload).encode()
+        signature = hmac.new(b"test-webhook-secret", body, hashlib.sha256).hexdigest()
+        with override_settings(RAZORPAY_WEBHOOK_SECRET="test-webhook-secret", DEPLOYMENT_ENV="production"):
+            response = self.client.post(
+                "/api/payments/webhook/", data=body, content_type="application/json",
+                HTTP_X_RAZORPAY_SIGNATURE=signature,
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(WebhookEvent.objects.exists())
 
     def test_malformed_payload_is_rejected_without_event_record(self):
         body = b"not-json"
@@ -621,6 +714,7 @@ class PaymentEndpointStateTests(TestCase):
         gateway = MagicMock()
         gateway.utility.verify_payment_signature.return_value = None
         gateway.payment.fetch.return_value = {
+            "id": "pay_verify_123",
             "order_id": self.payment.gateway_order_id,
             "status": "captured",
             "amount": 59900,
@@ -652,12 +746,15 @@ class PaymentEndpointStateTests(TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        gateway.order.create.assert_called_once_with({
-            "amount": 59900,
-            "currency": "INR",
-            "receipt": self.order.order_number,
-            "notes": {"suhaasa_order_number": self.order.order_number},
-        })
+        gateway.order.create.assert_called_once_with(
+            {
+                "amount": 59900,
+                "currency": "INR",
+                "receipt": self.order.order_number,
+                "notes": {"suhaasa_order_number": self.order.order_number},
+            },
+            timeout=(3.0, 10.0),
+        )
         self.assertEqual(response.data["amount"], 59900)
         self.assertEqual(response.data["gateway_order_id"], "order_created_from_test")
 

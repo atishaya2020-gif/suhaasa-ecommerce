@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
 import logging
@@ -59,6 +60,7 @@ class RegisterAPIView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [RegistrationThrottle]
 
+    @method_decorator(csrf_protect)
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         try:
@@ -76,6 +78,7 @@ class LoginAPIView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
 
+    @method_decorator(csrf_protect)
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         try:
@@ -143,11 +146,12 @@ class MeAPIView(APIView):
         user = request.user
         user_serializer = UserSerializer(user, data=request.data, partial=True)
         user_serializer.is_valid(raise_exception=True)
-        user_serializer.save()
         profile, _ = CustomerProfile.objects.get_or_create(user=user)
         profile_serializer = CustomerProfileSerializer(profile, data=request.data, partial=True)
         profile_serializer.is_valid(raise_exception=True)
-        profile_serializer.save()
+        with transaction.atomic():
+            user_serializer.save()
+            profile_serializer.save()
         return Response({"user": user_serializer.data, "profile": profile_serializer.data})
 
 

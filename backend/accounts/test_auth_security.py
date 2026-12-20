@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from rest_framework.test import APIClient
 
 
@@ -26,8 +26,32 @@ class AuthenticationSecurityTests(TestCase):
             password="StrongPass123!",
         )
 
-    def login(self, email="secure@example.com", password="StrongPass123!"):
-        return self.client.post("/api/auth/login/", {"email": email, "password": password}, format="json")
+    def login(self, email="secure@example.com", password="StrongPass123!", *, csrf=True):
+        headers = {}
+        if csrf:
+            bootstrap = self.client.get("/api/analytics/csrf/")
+            headers["HTTP_X_CSRFTOKEN"] = bootstrap.cookies["csrftoken"].value
+        return self.client.post(
+            "/api/auth/login/", {"email": email, "password": password}, format="json", **headers
+        )
+
+    def test_login_and_registration_require_csrf_tokens(self):
+        client = Client(enforce_csrf_checks=True)
+        response = client.post(
+            "/api/auth/login/", {"email": self.user.email, "password": "StrongPass123!"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+        response = client.post(
+            "/api/auth/register/",
+            {"email": "csrf@example.com", "password": "StrongPass123!"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def _csrf_client(self):
+        client = Client(enforce_csrf_checks=True)
+        client.get("/api/analytics/csrf/")
+        return client
 
     def test_login_returns_access_token_but_not_refresh_token_body(self):
         response = self.login()
@@ -39,10 +63,12 @@ class AuthenticationSecurityTests(TestCase):
         self.assertTrue(response.cookies["suhaasa_refresh"]["httponly"])
 
     def test_registration_returns_cookie_refresh_token_and_preserves_shape(self):
+        bootstrap = self.client.get("/api/analytics/csrf/")
         response = self.client.post(
             "/api/auth/register/",
             {"email": "new@example.com", "password": "StrongPass123!"},
             format="json",
+            HTTP_X_CSRFTOKEN=bootstrap.cookies["csrftoken"].value,
         )
 
         self.assertEqual(response.status_code, 201)

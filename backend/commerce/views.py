@@ -57,23 +57,50 @@ def get_guest_session(request, create=True):
     return GuestSession.objects.create()
 
 
+def _is_sqlite_lock_error(error):
+    current = error
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        message = str(current).lower()
+        if "database is locked" in message or "database table is locked" in message:
+            return True
+        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+    return False
+
+
 def get_or_create_user_session(user):
-    """Create the user's one-to-one commerce session safely under contention."""
-    try:
-        with transaction.atomic():
-            locked_user = get_user_model().objects.select_for_update().get(pk=user.pk)
-            session = GuestSession.objects.filter(user=locked_user).first()
+    """Create the user's one-to-one commerce session without SQLite lock amplification."""
+    from django.db import connections, close_old_connections
+
+    is_sqlite = connections["default"].vendor == "sqlite"
+    attempts = 5 if is_sqlite else 1
+    for attempt in range(attempts):
+        try:
+            session = GuestSession.objects.filter(user_id=user.pk).first()
             if session:
                 return session
-            return GuestSession.objects.create(user=locked_user)
-    except IntegrityError:
-        # A backend without useful row-lock semantics (notably SQLite) may
-        # still race between the lookup and insert. Only treat the exception
-        # as a session collision when the unique row is actually present.
-        session = GuestSession.objects.filter(user_id=user.pk).first()
-        if session is not None:
-            return session
-        raise
+            if is_sqlite:
+                # SQLite has database-wide write locks; wrapping the lookup and
+                # insert in an explicit transaction turns harmless parallel
+                # first-loads into immediate lock upgrades.
+                return GuestSession.objects.create(user_id=user.pk)
+            with transaction.atomic():
+                locked_user = get_user_model().objects.select_for_update().get(pk=user.pk)
+                session = GuestSession.objects.filter(user=locked_user).first()
+                return session or GuestSession.objects.create(user=locked_user)
+        except IntegrityError:
+            session = GuestSession.objects.filter(user_id=user.pk).first()
+            if session is not None:
+                return session
+            if attempt == attempts - 1:
+                raise
+        except OperationalError as error:
+            if not is_sqlite or not _is_sqlite_lock_error(error) or attempt == attempts - 1:
+                raise
+            close_old_connections()
+            time.sleep(0.05 * (attempt + 1))
+    return GuestSession.objects.get(user_id=user.pk)
 
 
 def _merge_guest_into_user_once(user, guest_token=None, return_details=False):

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { loginStaff } from './admin-fixtures.js';
 
-const BASE = 'http://127.0.0.1:8001';
+const BASE = (process.env.PLAYWRIGHT_API_BASE_URL || 'http://127.0.0.1:8001/api').replace(/\/api\/?$/, '');
 
 async function staff(page, route) {
   await loginStaff(page, route);
@@ -110,7 +110,37 @@ test('customer cannot access inventory or order mutation routes', async ({ page 
   }
 });
 
+async function createDemoOrder(page) {
+  const email = `stale-transition-${Date.now()}@example.com`;
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Shop', exact: true }).click();
+  await page.locator('.product-card').first().locator('.product-image-wrap').click();
+  await page.locator('.size-selector button:not([disabled])').first().click();
+  await page.getByRole('button', { name: 'Add to bag' }).click();
+  await page.locator('.cart-drawer .drawer-head button').click();
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: /Create an account/ }).click();
+  await page.getByPlaceholder('First name').fill('Stale');
+  await page.getByPlaceholder('Last name').fill('Transition');
+  await page.getByPlaceholder('Email address', { exact: true }).fill(email);
+  await page.getByPlaceholder('Password').fill(process.env.PLAYWRIGHT_TEST_PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('button', { name: 'Open account' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open cart' }).click();
+  await page.getByRole('button', { name: 'Proceed to checkout' }).click();
+  await page.getByPlaceholder('Your name').fill('Stale Transition');
+  await page.getByPlaceholder('you@example.com').fill(email);
+  await page.getByPlaceholder('+91 98765 43210').fill('+919876543210');
+  await page.getByPlaceholder('House / flat, street, locality').fill('1 Test Road');
+  await page.getByPlaceholder('City').fill('Chandigarh');
+  await page.getByPlaceholder('State').fill('Punjab');
+  await page.getByPlaceholder('000000').fill('160001');
+  await page.getByRole('button', { name: 'Place demonstration order' }).click();
+  await expect(page.getByText('Demonstration order created')).toBeVisible();
+}
+
 test('stale order transition is rejected without changing the order', async ({ page }) => {
+  await createDemoOrder(page);
   await staff(page, '/admin/orders/order/workspace/');
   const link = page.locator('.svaasa-workspace-table tbody tr a').first();
   await link.click();

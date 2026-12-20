@@ -9,10 +9,11 @@ from .reconciliation import reconcile_payment
 
 @admin.register(Payment)
 class PaymentAdmin(admin.ModelAdmin):
+    exclude = ("raw_response",)
     list_display = ("order", "gateway_order_id", "gateway_payment_id", "status", "amount", "created_at")
     list_filter = ("status", "gateway")
     search_fields = ("order__order_number", "gateway_order_id", "gateway_payment_id")
-    readonly_fields = ("created_at", "updated_at", "raw_response")
+    readonly_fields = ("created_at", "updated_at")
     actions = ("reconcile_selected_payments",)
 
     @admin.action(description="Reconcile selected payments with Razorpay")
@@ -59,6 +60,7 @@ class WebhookEventAdmin(admin.ModelAdmin):
 @admin.register(Refund)
 class RefundAdmin(admin.ModelAdmin):
     form = RefundAdminForm
+    exclude = ("raw_response",)
     list_display = (
         "created_at", "order", "amount", "reason", "status",
         "gateway_refund_id", "requested_by", "processed_by",
@@ -68,7 +70,6 @@ class RefundAdmin(admin.ModelAdmin):
     readonly_fields = (
         "amount", "currency", "status", "gateway_refund_id", "idempotency_key",
         "created_at", "updated_at", "processed_at", "requested_by", "processed_by",
-        "raw_response",
     )
     autocomplete_fields = ("order",)
     actions = ("process_selected_refunds", "sync_selected_refunds")

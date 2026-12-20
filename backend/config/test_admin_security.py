@@ -59,6 +59,19 @@ class AdminSecurityTests(TestCase):
         self.assertEqual(response.status_code, 403)
 
     @override_settings(REST_FRAMEWORK={"DEFAULT_THROTTLE_RATES": {}})
+    @override_settings(DEPLOYMENT_ENV="production")
+    @patch("config.admin_security.cache.get", side_effect=RuntimeError("cache unavailable"))
+    def test_production_admin_login_fails_closed_when_cache_is_unavailable(self, cache_get):
+        response = self.client.post(reverse("admin:login"), {})
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("cache unavailable", response.content.decode())
+
+    @override_settings(DEPLOYMENT_ENV="development")
+    @patch("config.admin_security.cache.get", side_effect=RuntimeError("cache unavailable"))
+    def test_development_admin_login_keeps_local_fallback_when_cache_is_unavailable(self, cache_get):
+        response = self.client.post(reverse("admin:login"), {})
+        self.assertNotEqual(response.status_code, 503)
+
     def test_admin_login_throttle_rejects_repeated_attempts(self):
         url = reverse("admin:login")
         login_page = self.client.get(url)

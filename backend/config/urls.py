@@ -35,7 +35,9 @@ urlpatterns = [
     path("api/payments/", include("payments.urls")),
     path("api/analytics/", include("analytics.urls")),
     path("api/notifications/", include("notifications.urls")),
+    path("api/marketing/", include("marketing.urls")),
     path("api/admin/", include("admin_api.urls")),
+    path("api/owner/", include("store_settings.urls")),
 ]
 
 if settings.DEBUG:

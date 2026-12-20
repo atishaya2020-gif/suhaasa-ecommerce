@@ -552,15 +552,15 @@ em { font-weight:400; color:var(--accent); }
 /* Account layer — keeps the approved V15 visual language intact. */
 .account-backdrop{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:24px;background:rgba(37,29,24,.34);backdrop-filter:blur(7px)}
 .account-modal{position:relative;width:min(100%,460px);padding:38px;background:var(--surface,#f7f3ec);border:1px solid rgba(83,63,48,.14);box-shadow:0 28px 80px rgba(37,29,24,.22)}
-.account-modal h2{margin:8px 0 10px;font-family:var(--display-font,Georgia,serif);font-size:clamp(30px,5vw,46px);font-weight:500;line-height:1.05;color:var(--ink,#332921)}
-.account-modal p{margin:0 0 24px;color:var(--muted,#75685e);line-height:1.65}
+.account-modal h2{margin:8px 0 10px;font-family:var(--display-font,Georgia,serif);font-size:clamp(30px,5vw,46px);font-weight:500;line-height:1.05;color:var(--text)}
+.account-modal p{margin:0 0 24px;color:var(--muted);line-height:1.65}
 .account-close{position:absolute;right:18px;top:18px}
 .account-form{display:grid;gap:12px}
-.account-form input{width:100%;box-sizing:border-box;padding:14px 15px;border:1px solid rgba(83,63,48,.18);background:rgba(255,255,255,.55);color:var(--ink,#332921);font:inherit;outline:none}
-.account-form input:focus{border-color:rgba(83,63,48,.42)}
+.account-form input{width:100%;box-sizing:border-box;padding:14px 15px;border:1px solid var(--line);background:var(--surface);color:var(--text);font:inherit;outline:none}
+.account-form input:focus{border-color:var(--accent)}
 .account-name-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .account-error{padding:11px 13px;background:rgba(153,75,55,.08);border:1px solid rgba(153,75,55,.18);color:#8d4b3d;font-size:13px;line-height:1.45}
-.account-switch{margin-top:18px;border:0;background:none;color:var(--ink,#332921);text-decoration:underline;text-underline-offset:4px;font:inherit;cursor:pointer}
+.account-switch{margin-top:18px;border:0;background:none;color:var(--text);text-decoration:underline;text-underline-offset:4px;font:inherit;cursor:pointer}
 .account-actions{margin-top:22px}
 @media (max-width:560px){.account-modal{padding:30px 22px}.account-name-row{grid-template-columns:1fr}}
 
@@ -580,7 +580,7 @@ em { font-weight:400; color:var(--accent); }
 
 /* Account orders + mandatory checkout state. */
 .account-actions-stack{display:grid;gap:10px}
-.account-secondary-btn{width:100%;padding:13px 16px;border:1px solid rgba(83,63,48,.18);background:transparent;color:var(--ink,#332921);font:inherit;cursor:pointer}
+.account-secondary-btn{width:100%;padding:13px 16px;border:1px solid var(--line);background:transparent;color:var(--text);font:inherit;cursor:pointer}
 .account-back-link{display:inline-flex;align-items:center;gap:7px;border:0;background:none;padding:0;margin:0 0 18px;color:var(--muted,#75685e);font:inherit;cursor:pointer}
 .account-orders-modal{width:min(100%,720px);max-height:min(82vh,760px);overflow:auto}
 .orders-list{display:grid;gap:12px;margin-top:18px}

@@ -1,9 +1,13 @@
 from django.urls import path
 
 from .views import (
-    AdminCategoryListAPIView, AdminCsrfAPIView, AdminDashboardAPIView,
+    AdminCategoryDetailAPIView, AdminCategoryListAPIView, AdminCsrfAPIView, AdminDashboardAPIView,
     AdminInventoryHistoryAPIView, AdminInventoryVariantListAPIView,
-    AdminLoginAPIView, AdminLogoutAPIView, AdminOrderListAPIView, AdminProductCreateAPIView, AdminProductDetailAPIView, AdminProductListAPIView,
+    AdminLoginAPIView, AdminLogoutAPIView, AdminOrderDetailAPIView, AdminOrderListAPIView, AdminOrderStatusAPIView, AdminGlobalSearchAPIView, AdminProductCreateAPIView, AdminProductDetailAPIView, AdminProductEditAPIView,
+    AdminProductImageDetailAPIView, AdminProductImageListAPIView, AdminProductImageOrderAPIView, AdminProductImagePrimaryAPIView,
+    AdminProductInventoryAdjustmentAPIView,
+    AdminProductListAPIView, AdminProductVariantActivationAPIView, AdminProductVariantCreateAPIView, AdminProductVariantDetailAPIView,
+    AdminCustomerListAPIView, AdminCustomerDetailAPIView,
     AdminSessionAPIView,
 )
 
@@ -15,9 +19,24 @@ urlpatterns = [
     path("dashboard/", AdminDashboardAPIView.as_view(), name="admin-api-dashboard"),
     path("products/", AdminProductListAPIView.as_view(), name="admin-api-products"),
     path("products/create/", AdminProductCreateAPIView.as_view(), name="admin-api-product-create"),
+    path("products/<slug:slug>/edit/", AdminProductEditAPIView.as_view(), name="admin-api-product-edit"),
+    path("products/<slug:slug>/variants/", AdminProductVariantCreateAPIView.as_view(), name="admin-api-product-variant-create"),
+    path("products/<slug:slug>/variants/<int:variant_id>/", AdminProductVariantDetailAPIView.as_view(), name="admin-api-product-variant-detail"),
+    path("products/<slug:slug>/variants/<int:variant_id>/<str:active>/", AdminProductVariantActivationAPIView.as_view(), name="admin-api-product-variant-activation"),
+    path("products/<slug:slug>/inventory/adjustments/", AdminProductInventoryAdjustmentAPIView.as_view(), name="admin-api-product-inventory-adjustment"),
+    path("products/<slug:slug>/images/", AdminProductImageListAPIView.as_view(), name="admin-api-product-image-list"),
+    path("products/<slug:slug>/images/order/", AdminProductImageOrderAPIView.as_view(), name="admin-api-product-image-order"),
+    path("products/<slug:slug>/images/<int:image_id>/", AdminProductImageDetailAPIView.as_view(), name="admin-api-product-image-detail"),
+    path("products/<slug:slug>/images/<int:image_id>/primary/", AdminProductImagePrimaryAPIView.as_view(), name="admin-api-product-image-primary"),
     path("products/<slug:slug>/", AdminProductDetailAPIView.as_view(), name="admin-api-product-detail"),
     path("categories/", AdminCategoryListAPIView.as_view(), name="admin-api-categories"),
+    path("categories/<int:pk>/", AdminCategoryDetailAPIView.as_view(), name="admin-api-category-detail"),
     path("orders/", AdminOrderListAPIView.as_view(), name="admin-api-orders"),
+    path("customers/", AdminCustomerListAPIView.as_view(), name="admin-api-customers"),
+    path("customers/<int:pk>/", AdminCustomerDetailAPIView.as_view(), name="admin-api-customer-detail"),
+    path("orders/<str:order_number>/", AdminOrderDetailAPIView.as_view(), name="admin-api-order-detail"),
+    path("orders/<str:order_number>/status/", AdminOrderStatusAPIView.as_view(), name="admin-api-order-status"),
+    path("search/", AdminGlobalSearchAPIView.as_view(), name="admin-api-search"),
     path("inventory/variants/", AdminInventoryVariantListAPIView.as_view(), name="admin-api-inventory-variants"),
     path("inventory/history/", AdminInventoryHistoryAPIView.as_view(), name="admin-api-inventory-history"),
 ]

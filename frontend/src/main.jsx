@@ -69,7 +69,7 @@ const fallbackProducts = [
 
 const ease = [0.22, 1, 0.36, 1];
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 const DEMO_MODE = import.meta.env.VITE_SVAASA_DEMO_MODE === 'true';
 
 function moneyToPaise(value) {
@@ -280,17 +280,32 @@ function clearAuthState() { accessTokenMemory = ''; }
 
 async function requestWithAuth(path, options = {}) {
   const { authenticated = true, ...requestOptions } = options;
+  const method = (requestOptions.method || 'GET').toUpperCase();
+  const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+
   const makeRequest = async () => {
     const headers = new Headers(requestOptions.headers || {});
     headers.set('Accept', 'application/json');
     headers.set('Content-Type', 'application/json');
     headers.set('X-SUHAASA-GUEST-TOKEN', getGuestToken());
     if (authenticated && accessTokenMemory) headers.set('Authorization', `Bearer ${accessTokenMemory}`);
+
+    if (isMutating && !headers.has('X-CSRFToken')) {
+      const csrfToken = await ensureAnalyticsCsrf();
+      headers.set('X-CSRFToken', csrfToken);
+    }
+
     return fetch(`${API_BASE_URL}${path}`, { ...requestOptions, headers, credentials: 'include' });
   };
   let response = await makeRequest();
-  if (authenticated && response.status === 401 && accessTokenMemory) {
-    try { await refreshAccessToken(); response = await makeRequest(); } catch (error) { clearAuthState(); throw error; }
+  if (authenticated && response.status === 401) {
+    try {
+      await refreshAccessToken();
+      response = await makeRequest();
+    } catch (error) {
+      clearAuthState();
+      throw error;
+    }
   }
   return response;
 }
@@ -378,6 +393,12 @@ async function fetchProducts() {
   return detailed.map(normalizeProduct);
 }
 
+async function fetchCategories() {
+  const response = await fetch(`${API_BASE_URL}/products/categories/`);
+  if (!response.ok) throw new Error(`Category API returned ${response.status}`);
+  const payload = await response.json();
+  return Array.isArray(payload) ? payload : payload.results || [];
+}
 
 async function loadRazorpayScript() {
   if (window.Razorpay) return true;
@@ -420,6 +441,7 @@ function App() {
   const [catalogFilter, setCatalogFilter] = useState('All');
   const [cartItems, setCartItems] = useState([]);
   const [products, setProducts] = useState(fallbackProducts);
+  const [storeCategories, setStoreCategories] = useState([]);
   const [commerceReady, setCommerceReady] = useState(false);
   const [apiUnavailable, setApiUnavailable] = useState(false);
   const [user, setUser] = useState(null);
@@ -442,11 +464,19 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     const generationAtStart = authGeneration.current;
-    Promise.all([fetchProducts(), fetchCommerceState(), fetchCurrentUser()]).then(([items, state, currentUser]) => {
+    Promise.allSettled([fetchProducts(), fetchCategories(), fetchCommerceState(), fetchCurrentUser()]).then(([productsResult, categoriesResult, commerceResult, userResult]) => {
       if (cancelled || generationAtStart !== authGeneration.current) return;
-      if (items.length) setProducts(items);
-      setCartItems(state.cart || []);
-      setLiked(state.wishlist_product_ids || []);
+      if (productsResult.status !== 'fulfilled' || commerceResult.status !== 'fulfilled') {
+        console.warn('SUHAASA commerce API unavailable; showing browse-only fallback data.');
+        setCommerceReady(false);
+        setApiUnavailable(true);
+        return;
+      }
+      if (productsResult.value.length) setProducts(productsResult.value);
+      if (categoriesResult.status === 'fulfilled') setStoreCategories(categoriesResult.value);
+      setCartItems(commerceResult.value.cart || []);
+      setLiked(commerceResult.value.wishlist_product_ids || []);
+      const currentUser = userResult.status === 'fulfilled' ? userResult.value : null;
       setUser(currentUser?.user || null);
       if (currentUser?.commerce) {
         setCartItems(normalizeCommerceState(currentUser.commerce).cart || []);
@@ -454,12 +484,6 @@ function App() {
       }
       setCommerceReady(true);
       setApiUnavailable(false);
-    }).catch((error) => {
-      console.warn('SUHAASA commerce API unavailable; showing browse-only fallback data.', error);
-      if (!cancelled && generationAtStart === authGeneration.current) {
-        setCommerceReady(false);
-        setApiUnavailable(true);
-      }
     });
     return () => { cancelled = true; };
   }, []);
@@ -708,7 +732,7 @@ function App() {
             <motion.div key="home" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
               <Hero onShop={() => { setCatalogFilter('All'); setView('shop'); }} />
               <Marquee />
-              <CategorySection onCategory={(name) => { setShopCategory(name); setView('shop'); }} />
+              <CategorySection categories={storeCategories} onCategory={(name) => { setShopCategory(name); setView('shop'); }} />
               <StorySection />
               <ProductSection products={products.filter((product) => [1,2,3,4,6,9,12,14].includes(product.id))} liked={liked} toggleLike={toggleLike} onQuickView={setActiveProduct} onProductDetail={(product) => { setSelectedProduct(product); setView('product'); window.scrollTo({ top: 0, behavior: 'smooth' }); }} onShop={() => setView('shop')} />
               <CraftSection />
@@ -970,7 +994,15 @@ function Marquee() {
   return <div className="marquee-wrap"><div className="marquee-track">{Array.from({ length: 2 }).map((_, i) => <React.Fragment key={i}><span>CRAFTED WITH INTENTION</span><b>✦</b><span>TIMELESS TEXTILES</span><b>✦</b><span>EVERYDAY ELEGANCE</span><b>✦</b><span>SUHAASA</span><b>✦</b></React.Fragment>)}</div></div>;
 }
 
-function CategorySection({ onCategory }) {
+function CategorySection({ categories: apiCategories, onCategory }) {
+  const visibleCategories = apiCategories.length ? apiCategories.map((category) => ({
+    ...category,
+    eyebrow: 'Explore the collection',
+    count: `${category.product_count || 0} pieces`,
+    image: category.image_src || category.image_url || REAL_IMAGES.categoryCollections,
+    fallback: '/demo/category-collections.svg',
+  })) : categories;
+
   return (
     <section className="section categories-section" id="collections">
       <div className="section-heading split-heading">
@@ -978,8 +1010,8 @@ function CategorySection({ onCategory }) {
         <p>From the first layer of your morning to the last detail of your home, discover pieces designed to live beautifully.</p>
       </div>
       <div className="category-grid">
-        {categories.map((category, index) => (
-          <motion.button onClick={() => onCategory(category.name === 'Collections' ? 'All' : category.name)} className={`category-card category-${index + 1}`} key={category.name} whileHover="hover">
+        {visibleCategories.map((category, index) => (
+          <motion.button onClick={() => onCategory(category.name)} className={`category-card category-${index + 1}`} key={category.name} whileHover="hover">
             <motion.div className="category-image" style={{ backgroundImage: `url(${category.image}), url(${category.fallback})` }} variants={{ scale: 1.03 }} transition={{ duration: .7, ease }} />
             <div className="image-shade" />
             <div className="category-meta"><span>{category.eyebrow}</span><h3>{category.name}</h3><small>{category.count}</small></div>
@@ -1017,7 +1049,7 @@ function ProductSection({ products, liked, toggleLike, onQuickView, onShop, onPr
         {products.map((product, index) => (
           <motion.article className="product-card" key={product.id} initial={{ opacity: 0, y: 22 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: '-60px' }} transition={{ duration: .65, delay: index * .07, ease }}>
             <div className="product-image-wrap" onClick={() => onProductDetail(product)}>
-              <img src={product.image} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} />
+              {product.image ? <img src={product.image || '/demo/product-placeholder.svg'} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /> : <div className="product-image-placeholder" aria-label={`${product.name} image unavailable`} />}
               <span className="product-tag">{product.tag}</span>
               <button className={`wishlist-btn ${liked.includes(product.id) ? 'liked' : ''}`} onClick={(e) => { e.stopPropagation(); toggleLike(product.id); }} aria-label={`${liked.includes(product.id) ? 'Remove' : 'Add'} ${product.name} ${liked.includes(product.id) ? 'from' : 'to'} wishlist`}><Heart size={18} fill={liked.includes(product.id) ? 'currentColor' : 'none'} /></button>
               <button className="quick-view" aria-label={`Quick view ${product.name}`} onClick={(e) => { e.stopPropagation(); onQuickView(product); }}>Quick view <ArrowUpRight size={14} /></button>
@@ -1129,7 +1161,7 @@ function SearchOverlay({ products, query, setQuery, onClose, onCategory, onProdu
       <div className="big-search"><Search size={22} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Try “kurta”, “bedsheet”..." /><kbd>Esc</kbd></div>
       {normalized ? (
         <div className="search-results">
-          {results.length ? results.map((product) => <button className="search-result" key={product.id} onClick={() => onProduct(product)}><img src={product.image} alt="" /><span><small>{product.category}</small><strong>{product.name}</strong></span><b>{product.price}</b></button>) : <p className="search-empty">No pieces found. Try another search.</p>}
+          {results.length ? results.map((product) => <button className="search-result" key={product.id} onClick={() => onProduct(product)}><img src={product.image || '/demo/product-placeholder.svg'} alt="" /><span><small>{product.category}</small><strong>{product.name}</strong></span><b>{product.price}</b></button>) : <p className="search-empty">No pieces found. Try another search.</p>}
         </div>
       ) : (
         <div className="search-suggestions"><span>Popular:</span><button onClick={() => chooseCategory('Kurtas')}>Kurtas</button><button onClick={() => chooseCategory('Bedsheets')}>Bedsheets</button><button onClick={() => chooseCategory('Towels')}>Towels</button><button onClick={() => chooseCategory('All')}>New arrivals</button></div>
@@ -1146,7 +1178,7 @@ function CartDrawer({ items, onUpdateQuantity, onRemove, onClose, onShop, onChec
   const subtotalPaise = items.reduce((sum, item) => sum + itemPricePaise(item) * item.quantity, 0);
   const updateQty = (item, delta) => onUpdateQuantity(item.cartItemId, Math.max(1, item.quantity + delta));
   const remove = (item) => onRemove(item.cartItemId);
-  return <motion.div className="drawer-backdrop" role="presentation" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><motion.aside role="dialog" aria-modal="true" aria-labelledby="cart-title" className="cart-drawer" initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }} transition={{ duration: .45, ease }}><div className="drawer-head"><div><span className="kicker">Your bag</span><h2 id="cart-title">{items.reduce((sum, item) => sum + item.quantity, 0)} {items.reduce((sum, item) => sum + item.quantity, 0) === 1 ? 'item' : 'items'}</h2></div><button className="icon-btn" onClick={onClose}><X /></button></div>{items.length ? <><div className="cart-items">{items.map(item => <div className="cart-item" key={item.cartItemId}><img src={item.image} alt={item.name} /><div className="cart-item-info"><span>{item.category}</span><h3>{item.name}</h3><small>Size {item.size}</small><div className="cart-item-bottom"><div className="qty-control"><button type="button" aria-label={`Decrease ${item.name} quantity`} onClick={() => updateQty(item, -1)}>−</button><b aria-live="polite">{item.quantity}</b><button type="button" aria-label={`Increase ${item.name} quantity`} onClick={() => updateQty(item, 1)}>+</button></div><strong>₹{formatPaise(itemPricePaise(item) * item.quantity)}</strong></div><button className="remove-link" onClick={() => remove(item)}>Remove</button></div></div>)}</div><div className="cart-summary"><div className="shipping-progress"><div><span>{subtotalPaise >= 149900 ? 'You unlocked free shipping.' : `Add ₹${formatPaise(149900 - subtotalPaise)} for free shipping.`}</span><span>{Math.min(100, Math.round(subtotalPaise / 149900 * 100))}%</span></div><span className="progress-track"><i style={{width:`${Math.min(100, subtotalPaise / 149900 * 100)}%`}} /></span></div><div><span>Subtotal</span><strong>₹{formatPaise(subtotalPaise)}</strong></div><p>Shipping and taxes calculated at checkout.</p><button className="primary-btn full" onClick={onCheckout}>Proceed to checkout <ArrowRight size={17} /></button></div></> : <div className="cart-empty"><ShoppingBag size={28} /><h3>Your bag is waiting.</h3><p>Beautiful things are better when they're chosen slowly.</p><button className="primary-btn" onClick={onShop}>Explore collection</button></div>}</motion.aside></motion.div>;
+  return <motion.div className="drawer-backdrop" role="presentation" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><motion.aside role="dialog" aria-modal="true" aria-labelledby="cart-title" className="cart-drawer" initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }} transition={{ duration: .45, ease }}><div className="drawer-head"><div><span className="kicker">Your bag</span><h2 id="cart-title">{items.reduce((sum, item) => sum + item.quantity, 0)} {items.reduce((sum, item) => sum + item.quantity, 0) === 1 ? 'item' : 'items'}</h2></div><button className="icon-btn" onClick={onClose}><X /></button></div>{items.length ? <><div className="cart-items">{items.map(item => <div className="cart-item" key={item.cartItemId}><img src={item.image || '/demo/product-placeholder.svg'} alt={item.name} /><div className="cart-item-info"><span>{item.category}</span><h3>{item.name}</h3><small>Size {item.size}</small><div className="cart-item-bottom"><div className="qty-control"><button type="button" aria-label={`Decrease ${item.name} quantity`} onClick={() => updateQty(item, -1)}>−</button><b aria-live="polite">{item.quantity}</b><button type="button" aria-label={`Increase ${item.name} quantity`} onClick={() => updateQty(item, 1)}>+</button></div><strong>₹{formatPaise(itemPricePaise(item) * item.quantity)}</strong></div><button className="remove-link" onClick={() => remove(item)}>Remove</button></div></div>)}</div><div className="cart-summary"><div className="shipping-progress"><div><span>{subtotalPaise >= 149900 ? 'You unlocked free shipping.' : `Add ₹${formatPaise(149900 - subtotalPaise)} for free shipping.`}</span><span>{Math.min(100, Math.round(subtotalPaise / 149900 * 100))}%</span></div><span className="progress-track"><i style={{width:`${Math.min(100, subtotalPaise / 149900 * 100)}%`}} /></span></div><div><span>Subtotal</span><strong>₹{formatPaise(subtotalPaise)}</strong></div><p>Shipping and taxes calculated at checkout.</p><button className="primary-btn full" onClick={onCheckout}>Proceed to checkout <ArrowRight size={17} /></button></div></> : <div className="cart-empty"><ShoppingBag size={28} /><h3>Your bag is waiting.</h3><p>Beautiful things are better when they're chosen slowly.</p><button className="primary-btn" onClick={onShop}>Explore collection</button></div>}</motion.aside></motion.div>;
 }
 
 function CheckoutPage({ items, setItems, user, onBack }) {
@@ -1348,7 +1380,7 @@ function CheckoutPage({ items, setItems, user, onBack }) {
         <button className="primary-btn checkout-submit" disabled={!canPlace} onClick={placeOrder}>{busy ? (DEMO_MODE ? 'Creating demonstration order…' : 'Opening secure payment…') : (DEMO_MODE ? 'Place demonstration order' : 'Pay securely')} <ArrowRight size={17}/></button>
         <small className="checkout-disclaimer">{DEMO_MODE ? 'No payment will be collected. This order is for demonstration purposes only.' : "You will complete payment in Razorpay's secure checkout. Your SUHAASA order total is calculated by the backend."}</small>
       </div>
-      <aside className="checkout-summary"><div className="summary-head"><span className="kicker">Your order</span><strong>{items.reduce((sum,item)=>sum+item.quantity,0)} items</strong></div><div className="summary-items">{items.map(item=><div className="summary-item" key={`${item.cartItemId}-${item.variantId}`}><img src={item.image} alt=""/><div><span>{item.category}</span><h3>{item.name}</h3><small>{item.size} · Qty {item.quantity}</small></div><strong>₹{formatPaise(itemPricePaise(item) * item.quantity)}</strong></div>)}</div><div className="summary-totals"><div><span>Subtotal</span><strong>₹{formatPaise(subtotalPaise)}</strong></div><div><span>Shipping</span><strong>{shippingCostPaise ? `₹${formatPaise(shippingCostPaise)}` : 'Free'}</strong></div><div className="grand-total"><span>Total</span><strong>₹{formatPaise(totalPaise)}</strong></div></div><div className="summary-note"><Sparkles size={15}/><span>Thoughtfully packed with the same care as the pieces inside.</span></div></aside>
+      <aside className="checkout-summary"><div className="summary-head"><span className="kicker">Your order</span><strong>{items.reduce((sum,item)=>sum+item.quantity,0)} items</strong></div><div className="summary-items">{items.map(item=><div className="summary-item" key={`${item.cartItemId}-${item.variantId}`}><img src={item.image || '/demo/product-placeholder.svg'} alt=""/><div><span>{item.category}</span><h3>{item.name}</h3><small>{item.size} · Qty {item.quantity}</small></div><strong>₹{formatPaise(itemPricePaise(item) * item.quantity)}</strong></div>)}</div><div className="summary-totals"><div><span>Subtotal</span><strong>₹{formatPaise(subtotalPaise)}</strong></div><div><span>Shipping</span><strong>{shippingCostPaise ? `₹${formatPaise(shippingCostPaise)}` : 'Free'}</strong></div><div className="grand-total"><span>Total</span><strong>₹{formatPaise(totalPaise)}</strong></div></div><div className="summary-note"><Sparkles size={15}/><span>Thoughtfully packed with the same care as the pieces inside.</span></div></aside>
     </div>
   </section>;
 }
@@ -1375,13 +1407,13 @@ function ProductDetail({ product, liked, onToggleLike, onAdd, onBack, onQuickVie
       <div className="detail-grid">
         <div className="detail-gallery">
           <motion.div className="detail-main-image" layoutId={`product-${product.id}`}>
-            <img src={activeImage} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} />
+            <img src={activeImage || '/demo/product-placeholder.svg'} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} />
             <span className="detail-tag">{product.tag}</span>
           </motion.div>
           <div className="detail-thumbs">
             {[product.image, product.image2].filter(Boolean).map((img, i) => (
               <button key={img} className={activeImage === img ? 'active' : ''} onClick={() => setActiveImage(img)}>
-                <img src={img} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={`${product.name} view ${i + 1}`} />
+                <img src={img || '/demo/product-placeholder.svg'} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={`${product.name} view ${i + 1}`} />
               </button>
             ))}
           </div>
@@ -1434,7 +1466,7 @@ function ProductModal({ product, onClose, onAdd }) {
     setQuantity(1);
   }, [product.id]);
 
-  return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}><motion.div className="product-modal" role="dialog" aria-modal="true" aria-labelledby="quick-view-title" initial={{ opacity: 0, y: 20, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10 }} transition={{ duration: .35, ease }} onClick={(e) => e.stopPropagation()}><button className="modal-close icon-btn" onClick={onClose}><X /></button><div className="modal-image"><img src={product.image} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /></div><div className="modal-copy"><span className="product-category">{product.category}</span><h2 id="quick-view-title">{product.name}</h2><div className="modal-price">{product.price} {product.oldPrice && <del>{product.oldPrice}</del>}</div><p>{product.description}</p><div className="modal-meta"><span>★ {product.rating} · {product.reviews} reviews</span><span>{product.color} · {product.fabric}</span><span>{product.stock < 10 ? `Only ${product.stock} left` : 'In stock · ready to ship'}</span></div><div className="size-row"><span>{product.category === 'Kurtas' ? 'Size' : 'Format'}</span>{(product.sizes || ['Standard']).map(s => { const variant = product.variants?.find((item) => item.name === s); const unavailable = variant && !variant.inStock; return <button key={s} disabled={unavailable} className={size === s ? 'selected' : ''} onClick={() => { setSize(s); setQuantity(1); }}>{s}{unavailable ? ' · unavailable' : ''}</button>; })}</div><div className="quantity-row"><span>Quantity</span><div className="qty-control"><button type="button" aria-label="Decrease quantity" onClick={() => setQuantity(q => Math.max(1, q - 1))}>−</button><b aria-live="polite">{quantity}</b><button type="button" aria-label="Increase quantity" disabled={availableStock < 1 || quantity >= availableStock} onClick={() => setQuantity(q => Math.min(availableStock, q + 1))}>+</button></div></div><button className="primary-btn full" onClick={() => onAdd(product, { size, quantity })}>Add to bag <ShoppingBag size={17} /></button></div></motion.div></motion.div>;
+  return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}><motion.div className="product-modal" role="dialog" aria-modal="true" aria-labelledby="quick-view-title" initial={{ opacity: 0, y: 20, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10 }} transition={{ duration: .35, ease }} onClick={(e) => e.stopPropagation()}><button className="modal-close icon-btn" onClick={onClose}><X /></button><div className="modal-image"><img src={product.image || '/demo/product-placeholder.svg'} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /></div><div className="modal-copy"><span className="product-category">{product.category}</span><h2 id="quick-view-title">{product.name}</h2><div className="modal-price">{product.price} {product.oldPrice && <del>{product.oldPrice}</del>}</div><p>{product.description}</p><div className="modal-meta"><span>★ {product.rating} · {product.reviews} reviews</span><span>{product.color} · {product.fabric}</span><span>{product.stock < 10 ? `Only ${product.stock} left` : 'In stock · ready to ship'}</span></div><div className="size-row"><span>{product.category === 'Kurtas' ? 'Size' : 'Format'}</span>{(product.sizes || ['Standard']).map(s => { const variant = product.variants?.find((item) => item.name === s); const unavailable = variant && !variant.inStock; return <button key={s} disabled={unavailable} className={size === s ? 'selected' : ''} onClick={() => { setSize(s); setQuantity(1); }}>{s}{unavailable ? ' · unavailable' : ''}</button>; })}</div><div className="quantity-row"><span>Quantity</span><div className="qty-control"><button type="button" aria-label="Decrease quantity" onClick={() => setQuantity(q => Math.max(1, q - 1))}>−</button><b aria-live="polite">{quantity}</b><button type="button" aria-label="Increase quantity" disabled={availableStock < 1 || quantity >= availableStock} onClick={() => setQuantity(q => Math.min(availableStock, q + 1))}>+</button></div></div><button className="primary-btn full" onClick={() => onAdd(product, { size, quantity })}>Add to bag <ShoppingBag size={17} /></button></div></motion.div></motion.div>;
 }
 
 function ShopPage({ products, category, setCategory, catalogFilter, setCatalogFilter, sortBy, setSortBy, liked, toggleLike, onQuickView, onProductDetail, onBack }) {
@@ -1476,7 +1508,7 @@ function ShopPage({ products, category, setCategory, catalogFilter, setCatalogFi
     {sorted.length ? <div className="product-grid shop-grid">{sorted.map((product, index) => {
       const stockLabel = product.stock <= 10 ? `Only ${product.stock} left` : 'In stock';
       return <motion.article className="product-card" key={product.id} initial={{ opacity:0, y:24 }} animate={{ opacity:1, y:0 }} transition={{ duration:.5, delay:index*.06, ease }}>
-        <div className="product-image-wrap" onClick={() => onProductDetail(product)}><img src={product.image} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /><span className="product-tag">{product.tag}</span><button className={`wishlist-btn ${liked.includes(product.id) ? 'liked' : ''}`} onClick={(e) => { e.stopPropagation(); toggleLike(product.id); }} aria-label={`${liked.includes(product.id) ? 'Remove' : 'Add'} ${product.name} ${liked.includes(product.id) ? 'from' : 'to'} wishlist`}><Heart size={18} fill={liked.includes(product.id) ? 'currentColor' : 'none'} /></button><button className="quick-view" aria-label={`Quick view ${product.name}`} onClick={(e) => { e.stopPropagation(); onQuickView(product); }}>Quick view <ArrowUpRight size={14} /></button></div>
+        <div className="product-image-wrap" onClick={() => onProductDetail(product)}><img src={product.image || '/demo/product-placeholder.svg'} onError={(e) => imageFallback(e, '/demo/sandalwood-kurta.svg')} alt={product.name} /><span className="product-tag">{product.tag}</span><button className={`wishlist-btn ${liked.includes(product.id) ? 'liked' : ''}`} onClick={(e) => { e.stopPropagation(); toggleLike(product.id); }} aria-label={`${liked.includes(product.id) ? 'Remove' : 'Add'} ${product.name} ${liked.includes(product.id) ? 'from' : 'to'} wishlist`}><Heart size={18} fill={liked.includes(product.id) ? 'currentColor' : 'none'} /></button><button className="quick-view" aria-label={`Quick view ${product.name}`} onClick={(e) => { e.stopPropagation(); onQuickView(product); }}>Quick view <ArrowUpRight size={14} /></button></div>
         <div className="product-info"><div><span className="product-category">{product.category} · {product.color}</span><h3>{product.name}</h3><small className="product-rating">★ {product.rating} <span>({product.reviews})</span></small><div className="product-specs"><span>{product.fabric}</span><span>{product.sizes?.join(' · ')}</span></div><div className={`stock-note ${product.stock <= 10 ? 'low-stock' : ''}`}><span className="stock-dot" />{stockLabel}</div></div><div className="price"><strong>{product.price}</strong>{product.oldPrice && <del>{product.oldPrice}</del>}</div></div>
       </motion.article>;
     })}</div> : <div className="empty-catalog"><Heart size={25} /><h3>No saved pieces yet.</h3><p>Tap the heart on any product to build your SUHAASA wishlist.</p><button className="primary-btn" onClick={() => { setCatalogFilter('All'); setCategory('All'); }}>Explore collection <ArrowRight size={16}/></button></div>}

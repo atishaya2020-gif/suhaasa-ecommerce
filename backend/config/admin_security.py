@@ -1,6 +1,7 @@
 import hashlib
 import logging
 
+from django.conf import settings
 from django.core.cache import cache
 from django.http import JsonResponse
 
@@ -37,6 +38,16 @@ class AdminLoginThrottleMiddleware:
                 else:
                     cache.add(key, 1, timeout=ADMIN_LOGIN_WINDOW_SECONDS)
             except Exception:
-                # A cache outage must not make the admin login endpoint unavailable.
-                logger.exception("Administrative login throttle unavailable")
+                logger.exception(
+                    "Administrative login throttle unavailable",
+                    extra={"event": "admin_login_throttle_unavailable", "deployment_env": settings.DEPLOYMENT_ENV},
+                )
+                if settings.DEPLOYMENT_ENV == "production":
+                    return JsonResponse(
+                        {"detail": "Administrative login is temporarily unavailable."},
+                        status=503,
+                    )
+                # Development/demo intentionally retain local access when the optional
+                # cache is unavailable; production fails closed above.
+                logger.warning("Administrative login throttle fallback is enabled in development/demo; cache outage is visible in logs.")
         return self.get_response(request)
