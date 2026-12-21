@@ -3,7 +3,7 @@ from datetime import timedelta
 import os
 from dotenv import load_dotenv
 
-from .production import parse_bool, parse_positive_float, parse_positive_int, parse_non_negative_int, resolve_deployment_environment, validate_production_environment
+from .production import parse_bool, parse_positive_float, parse_positive_int, parse_non_negative_int, parse_samesite, resolve_deployment_environment, validate_production_environment
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -217,14 +217,18 @@ if DEPLOYMENT_ENV == "production" and "*" in CORS_ALLOWED_ORIGINS:
 
 SESSION_COOKIE_SECURE = DJANGO_SECURE_COOKIES
 CSRF_COOKIE_SECURE = DJANGO_SECURE_COOKIES
+CSRF_COOKIE_HTTPONLY = parse_bool(
+    os.getenv("DJANGO_CSRF_COOKIE_HTTPONLY", "False"),
+    name="DJANGO_CSRF_COOKIE_HTTPONLY",
+)
 SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SAMESITE = parse_samesite(os.getenv("DJANGO_SESSION_COOKIE_SAMESITE"))
 SESSION_COOKIE_AGE = parse_positive_int(os.getenv("DJANGO_SESSION_COOKIE_AGE", str(14 * 24 * 60 * 60)), name="DJANGO_SESSION_COOKIE_AGE")
 SESSION_EXPIRE_AT_BROWSER_CLOSE = parse_bool(
     os.getenv("DJANGO_SESSION_EXPIRE_AT_BROWSER_CLOSE", "False"),
     name="DJANGO_SESSION_EXPIRE_AT_BROWSER_CLOSE",
 )
-CSRF_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = parse_samesite(os.getenv("DJANGO_CSRF_COOKIE_SAMESITE"))
 CORS_ALLOW_HEADERS = [
     "accept", "accept-encoding", "authorization", "content-type", "dnt", "origin",
     "user-agent", "x-csrftoken", "x-requested-with", "x-suhaasa-guest-token", "idempotency-key",

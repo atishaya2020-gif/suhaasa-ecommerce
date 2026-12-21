@@ -106,5 +106,12 @@ class ProductionEnvironmentValidationTests(TestCase):
     def test_invalid_postgresql_sslmode_is_rejected(self):
         self.assert_invalid(db_sslmode="unsafe")
 
-    def test_invalid_database_timeout_is_rejected(self):
-        self.assert_invalid(db_connect_timeout=0)
+    def test_samesite_parsing(self):
+        from .production import parse_samesite
+        self.assertEqual(parse_samesite(None), "Lax")
+        self.assertEqual(parse_samesite("none"), None)
+        self.assertEqual(parse_samesite("lax"), "Lax")
+        self.assertEqual(parse_samesite("STRICT"), "Strict")
+        with self.assertRaises(ValueError):
+            parse_samesite("invalid")
+

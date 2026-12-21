@@ -132,7 +132,16 @@ class AdminCsrfAPIView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        return Response({"csrfToken": get_token(request)})
+        token = get_token(request)
+        response = Response({"csrfToken": token})
+        response.set_cookie(
+            "csrftoken",
+            token,
+            secure=settings.CSRF_COOKIE_SECURE,
+            httponly=False,  # CSRF token must be readable by frontend JS to send in X-CSRFToken header
+            samesite=settings.CSRF_COOKIE_SAMESITE,
+        )
+        return response
 
 
 class AdminLogoutAPIView(APIView):

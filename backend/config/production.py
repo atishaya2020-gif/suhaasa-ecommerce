@@ -68,6 +68,17 @@ def parse_bool(value, *, name):
     raise ValueError(f"{name} must be true or false.")
 
 
+def parse_samesite(value):
+    if value is None:
+        return "Lax"
+    normalized = value.strip().lower()
+    if normalized == "none":
+        return None
+    if normalized in {"lax", "strict"}:
+        return normalized.capitalize()
+    raise ValueError("SAMESITE must be Lax, Strict, or None.")
+
+
 def require_origins(value, *, name):
     origins = [item.strip() for item in str(value or "").split(",") if item.strip()]
     if not origins:

@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
@@ -72,6 +73,22 @@ class AdminSecurityTests(TestCase):
         response = self.client.post(reverse("admin:login"), {})
         self.assertNotEqual(response.status_code, 503)
 
+    def test_admin_csrf_cookie_attributes(self):
+        response = self.client.get(reverse("admin-api-csrf"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("csrftoken", response.cookies)
+        cookie = response.cookies["csrftoken"]
+        # CSRF token must be readable by frontend JS for X-CSRFToken header
+        self.assertFalse(bool(cookie["httponly"]))
+        # Production settings will use None (Secure=True), otherwise default is Lax
+        samesite = settings.CSRF_COOKIE_SAMESITE
+        if samesite is None:
+            self.assertTrue(cookie["secure"])
+            self.assertEqual(cookie["samesite"], "")
+        else:
+            self.assertEqual(cookie["samesite"], samesite)
+
+
     def test_admin_login_throttle_rejects_repeated_attempts(self):
         url = reverse("admin:login")
         login_page = self.client.get(url)
@@ -88,3 +105,4 @@ class AdminSecurityTests(TestCase):
                 {"username": self.staff.username, "password": "wrong", "csrfmiddlewaretoken": token},
             )
         self.assertEqual(response.status_code, 429)
+
