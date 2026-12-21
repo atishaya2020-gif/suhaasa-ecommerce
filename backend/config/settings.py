@@ -59,6 +59,7 @@ DB_OPTIONS = {
 }
 if DB_ENGINE == "postgresql":
     DB_OPTIONS["sslmode"] = DB_SSLMODE
+USE_CLOUDINARY = parse_bool(os.getenv("USE_CLOUDINARY", "False"), name="USE_CLOUDINARY")
 
 if DEPLOYMENT_ENV == "production":
     production_values = validate_production_environment(
@@ -182,7 +183,6 @@ STATIC_URL = os.getenv("STATIC_URL", "/static/")
 STATIC_ROOT = Path(os.getenv("STATIC_ROOT", str(BASE_DIR / "staticfiles")))
 MEDIA_URL = os.getenv("MEDIA_URL", "/media/")
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", str(BASE_DIR / "media")))
-USE_CLOUDINARY = parse_bool(os.getenv("USE_CLOUDINARY", "False"), name="USE_CLOUDINARY")
 
 if USE_CLOUDINARY:
     STORAGES = {
