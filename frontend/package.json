@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:config": "node --test config-validation.test.mjs",
+    "test:proxy": "node --test functions/api/proxy.test.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

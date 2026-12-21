@@ -4,11 +4,16 @@ export function validateProductionApiUrl(apiUrl) {
     throw new Error('VITE_API_BASE_URL is required for production builds.')
   }
 
+  // Allow relative paths starting with /api for same-origin proxy
+  if (value.startsWith('/api')) {
+    return value
+  }
+
   let parsed
   try {
     parsed = new URL(value)
   } catch {
-    throw new Error('VITE_API_BASE_URL must be an absolute HTTP(S) URL.')
+    throw new Error('VITE_API_BASE_URL must be an absolute HTTP(S) URL or a relative /api path.')
   }
 
   if (parsed.protocol !== 'https:') {
