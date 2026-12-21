@@ -81,13 +81,24 @@ def require_origins(value, *, name):
     return origins
 
 
+def validate_cloudinary_configuration(*, cloud_name, api_key, api_secret):
+    if not str(cloud_name or "").strip():
+        raise ValueError("CLOUDINARY_CLOUD_NAME must be explicitly configured.")
+    if not str(api_key or "").strip():
+        raise ValueError("CLOUDINARY_API_KEY must be explicitly configured.")
+    if not str(api_secret or "").strip():
+        raise ValueError("CLOUDINARY_API_SECRET must be explicitly configured.")
+
+
 def validate_production_environment(*, secret_key, debug, allowed_hosts,
                                     cors_origins, csrf_origins, db_engine,
                                     secure_cookies, ssl_redirect=False,
                                     trusted_proxy_ssl=False, db_name="",
                                     db_user="", db_password="", db_host="",
                                     db_port="5432", db_sslmode="require",
-                                    db_connect_timeout=10):
+                                    db_connect_timeout=10, use_cloudinary=False,
+                                    cloud_name="", api_key="",
+                                    api_secret=""):
     secret = str(secret_key or "").strip()
     if not secret or secret == DEVELOPMENT_SECRET or secret.startswith("django-insecure-") or len(secret) < 50 or len(set(secret)) < 5:
         raise ValueError("DJANGO_SECRET_KEY must be at least 50 characters long, contain at least 5 unique characters, and not be a default or insecure placeholder.")
@@ -120,6 +131,12 @@ def validate_production_environment(*, secret_key, debug, allowed_hosts,
         if db_sslmode not in SUPPORTED_POSTGRES_SSLMODES:
             raise ValueError("DB_SSLMODE is not supported by PostgreSQL.")
         parse_positive_int(db_connect_timeout, name="DB_CONNECT_TIMEOUT")
+    if use_cloudinary:
+        validate_cloudinary_configuration(
+            cloud_name=cloud_name,
+            api_key=api_key,
+            api_secret=api_secret,
+        )
     if not secure_cookies:
         raise ValueError("DJANGO_SECURE_COOKIES must be true in production.")
     if ssl_redirect and not trusted_proxy_ssl:
