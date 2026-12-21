@@ -201,9 +201,9 @@ function ensureAnalyticsCsrf() {
         if (!response.ok) throw new Error(`CSRF bootstrap failed (${response.status})`);
         return response.json();
       })
-      .then(() => getCookie('csrftoken'))
-      .then((token) => {
-        if (!token) throw new Error('CSRF cookie was not set');
+      .then((data) => {
+        const token = data.csrfToken;
+        if (!token) throw new Error('CSRF token not returned by server');
         return token;
       })
       .finally(() => { analyticsCsrfPromise = null; });

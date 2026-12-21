@@ -71,3 +71,20 @@ class AnalyticsTests(TestCase):
         self.assertEqual(payload["traffic"]["visitors"], 1)
         self.assertEqual(payload["traffic"]["pageviews"], 1)
         self.assertEqual(payload["period_days"], 7)
+
+    def test_tracking_fails_if_csrf_cookie_missing_even_with_header(self):
+        client = Client(enforce_csrf_checks=True)
+        # Get a valid token but don't send the cookie back.
+        bootstrap = client.get('/api/analytics/csrf/')
+        token = bootstrap.json()['csrfToken']
+
+        # Clear cookies
+        client.cookies.clear()
+
+        # Try POSTing with header but no cookie
+        response = client.post('/api/analytics/track/',
+                               data=json.dumps({'visitor_id': 'v', 'session_id': 's', 'path': '/'}),
+                               content_type='application/json',
+                               HTTP_X_CSRFTOKEN=token)
+        # If this is 403, it proves the cookie is necessary!
+        self.assertEqual(response.status_code, 403)
