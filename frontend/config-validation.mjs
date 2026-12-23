@@ -4,8 +4,8 @@ export function validateProductionApiUrl(apiUrl) {
     throw new Error('VITE_API_BASE_URL is required for production builds.')
   }
 
-  // Allow relative paths starting with /api for same-origin proxy
-  if (value.startsWith('/api')) {
+  // Allow exactly /api for same-origin proxy
+  if (value === '/api') {
     return value
   }
 

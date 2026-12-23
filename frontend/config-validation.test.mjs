@@ -18,7 +18,7 @@ test('demo mode requires an API URL', () => {
   assert.equal(validateDemoMode('false', ''), false)
 })
 
-test('accepts a valid HTTPS production URL or relative /api path', () => {
+test('accepts a valid HTTPS production URL or exact /api path', () => {
   assert.equal(
     validateProductionApiUrl('https://api.example.com/api'),
     'https://api.example.com/api',
@@ -27,4 +27,8 @@ test('accepts a valid HTTPS production URL or relative /api path', () => {
     validateProductionApiUrl('/api'),
     '/api',
   )
+})
+
+test('rejects other relative paths like /api/v2', () => {
+  assert.throws(() => validateProductionApiUrl('/api/v2'), /absolute/)
 })
