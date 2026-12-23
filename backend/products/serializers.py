@@ -92,6 +92,7 @@ class ProductListSerializer(serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     stock = serializers.SerializerMethodField()
     sizes = serializers.SerializerMethodField()
+    variants = ProductVariantSerializer(many=True, read_only=True)
 
     class Meta:
         model = Product
@@ -99,7 +100,7 @@ class ProductListSerializer(serializers.ModelSerializer):
             "id", "sku", "name", "slug", "category", "price", "compare_at_price",
             "fabric", "color", "rating", "review_count", "tag", "primary_image",
             "is_featured", "is_new", "is_bestseller", "description", "dimensions",
-            "care", "highlights", "stock", "sizes",
+            "care", "highlights", "stock", "sizes", "variants",
         ]
 
     def get_stock(self, obj):

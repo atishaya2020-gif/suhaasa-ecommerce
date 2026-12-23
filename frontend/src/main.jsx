@@ -298,7 +298,7 @@ async function requestWithAuth(path, options = {}) {
     return fetch(`${API_BASE_URL}${path}`, { ...requestOptions, headers, credentials: 'include' });
   };
   let response = await makeRequest();
-  if (authenticated && response.status === 401) {
+  if (authenticated && response.status === 401 && accessTokenMemory) {
     try {
       await refreshAccessToken();
       response = await makeRequest();
