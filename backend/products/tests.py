@@ -230,7 +230,7 @@ class ProductCatalogueAPITests(APITestCase):
                 "id", "sku", "name", "slug", "category", "price", "compare_at_price",
                 "fabric", "color", "rating", "review_count", "tag", "primary_image",
                 "is_featured", "is_new", "is_bestseller", "description", "dimensions",
-                "care", "highlights", "stock", "sizes",
+                "care", "highlights", "stock", "sizes", "variants",
             },
         )
         self.assertEqual(product["stock"], 4)
