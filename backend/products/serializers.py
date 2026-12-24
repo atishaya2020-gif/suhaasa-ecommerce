@@ -4,10 +4,11 @@ from .models import Category, InventoryAdjustment, Product, ProductImage, Produc
 
 class CategorySerializer(serializers.ModelSerializer):
     image_src = serializers.SerializerMethodField()
+    product_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Category
-        fields = ["id", "name", "slug", "description", "image_url", "image_src", "sort_order"]
+        fields = ["id", "name", "slug", "description", "image_url", "image_src", "sort_order", "product_count"]
 
     def get_image_src(self, obj):
         if obj.image:

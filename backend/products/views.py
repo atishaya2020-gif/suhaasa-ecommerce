@@ -1,8 +1,7 @@
 from decimal import Decimal
 
-from django.db import transaction
-from django.db.models import F, Sum
 from django.core.exceptions import ValidationError
+from django.db.models import Count, F, Q, Sum
 from rest_framework import generics, status
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.permissions import IsAdminUser
@@ -21,7 +20,9 @@ from .serializers import (
 
 
 class CategoryListAPIView(generics.ListAPIView):
-    queryset = Category.objects.filter(is_active=True)
+    queryset = Category.objects.filter(is_active=True).annotate(
+        product_count=Count("products", filter=Q(products__is_active=True))
+    )
     serializer_class = CategorySerializer
 
 

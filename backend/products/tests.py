@@ -284,3 +284,15 @@ class ProductCatalogueAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item["id"] for item in response.data], [self.product.id])
+
+    def test_category_list_includes_product_count_excluding_inactive(self):
+        response = self.client.get("/api/products/categories/")
+
+        self.assertEqual(response.status_code, 200)
+        categories = {cat["slug"]: cat for cat in response.data}
+        self.assertIn("catalogue", categories)
+        self.assertIn("other", categories)
+        # self.category has 1 active product ("Catalogue Product") and 1 inactive product ("Inactive Catalogue Product")
+        self.assertEqual(categories["catalogue"]["product_count"], 1)
+        # self.other_category has 1 active product ("Other Category Product")
+        self.assertEqual(categories["other"]["product_count"], 1)
